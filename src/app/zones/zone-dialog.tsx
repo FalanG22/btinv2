@@ -1,9 +1,11 @@
+
 "use client";
 
 import { useTransition } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import type { z } from "zod";
+import { useUser } from "@/auth";
 
 import { updateZone } from "@/lib/actions";
 import type { Zone } from "@/lib/data";
@@ -42,6 +44,7 @@ export function ZoneDialog({ children, zone }: ZoneDialogProps) {
   const [open, setOpen] = useState(false);
   const [isPending, startTransition] = useTransition();
   const { toast } = useToast();
+  const { user: initiatorUser } = useUser();
 
   const form = useForm<z.infer<typeof zoneSchema>>({
     resolver: zodResolver(zoneSchema),
@@ -53,8 +56,12 @@ export function ZoneDialog({ children, zone }: ZoneDialogProps) {
   });
 
   const onSubmit = (values: z.infer<typeof zoneSchema>) => {
+     if (!initiatorUser) {
+      toast({ title: "Error", description: "Debes iniciar sesión para realizar esta acción.", variant: "destructive" });
+      return;
+    }
     startTransition(async () => {
-      const result = await updateZone(values);
+      const result = await updateZone(values, initiatorUser.uid);
 
       if (result.error) {
         toast({ title: "Error", description: result.error, variant: "destructive" });
@@ -115,3 +122,5 @@ export function ZoneDialog({ children, zone }: ZoneDialogProps) {
     </Dialog>
   );
 }
+
+    

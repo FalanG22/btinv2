@@ -3,653 +3,585 @@
 
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
-import { scanSchema, zoneSchema, scanBatchSchema, serialBatchSchema, zoneBuilderSchema, userSchema, productsCsvSchema } from "./schemas";
-import { getCurrentUser } from "./session";
-import { redirect } from "next/navigation";
-import { query } from "./db";
-import type { RowDataPacket, ResultSetHeader } from "mysql2";
-import { Company, Product, ScannedArticle, User, Zone } from "./data";
+import { zoneBuilderSchema, userSchema, zoneSchema, eanProductSchema } from "./schemas";
+import type { Product, User, Zone } from "./data";
+import type { CountsReportItem } from "./actions.d";
 
-// --- Authentication Actions ---
+const API_AGENT_URL = process.env.API_AGENT_URL;
+const API_AGENT_TOKEN = process.env.API_AGENT_TOKEN;
 
-export async function login(
-  prevState: { error: string } | undefined,
-  formData: FormData,
-) {
-    // This is now a dummy login that just redirects.
-    redirect('/dashboard');
+// --- Caché corta para datos que cambian poco (zonas, usuarios, maestro de productos) ---
+// Las lecturas GET se guardan 45 s en memoria del servidor. Cualquier alta/edición/baja
+// (POST/PUT/DELETE) sobre el mismo grupo la invalida, así quien hace el cambio lo ve al instante.
+const CACHE_TTL_MS = 45_000;
+const CACHE_GROUPS = ["/api/zones", "/api/users", "/api/products"];
+const agentCache = new Map<string, { expires: number; value: any }>();
+
+function cacheGroup(endpoint: string) {
+    return CACHE_GROUPS.find(g => endpoint === g || endpoint.startsWith(g + "?") || endpoint.startsWith(g + "/"));
 }
 
-export async function logout() {
-    // This is now a dummy logout that just redirects.
-    redirect('/login');
+async function fetchFromAgent(endpoint: string, options: RequestInit = {}) {
+    const method = (options.method || "GET").toUpperCase();
+    const group = cacheGroup(endpoint);
+    if (group && method !== "GET") {
+        for (const key of agentCache.keys()) if (cacheGroup(key) === group) agentCache.delete(key);
+    }
+    // No se cachean los lotes de "Actualizar Maestro" (son grandes y se leen una sola vez).
+    const cacheable = group && method === "GET" && !endpoint.includes("lastDocId=");
+    if (cacheable) {
+        const hit = agentCache.get(endpoint);
+        if (hit && hit.expires > Date.now()) return hit.value;
+    }
+    const value = await fetchFromAgentUncached(endpoint, options);
+    if (cacheable) agentCache.set(endpoint, { expires: Date.now() + CACHE_TTL_MS, value });
+    return value;
 }
 
-
-// --- User Actions ---
-export async function getUsers(): Promise<User[]> {
-    const session = await getCurrentUser();
-    if (!session) return [];
-
-    const result = await query<User[] & RowDataPacket[]>(
-        'SELECT id, name, email, role, companyId, createdAt FROM users WHERE companyId = ?',
-        [session.companyId]
-    );
-    return result;
-}
-
-export async function deleteUser(userId: string) {
-    const session = await getCurrentUser();
-    if (!session || session.role !== 'admin') {
-        return { error: "No autorizado." };
-    }
-
-    if (userId.startsWith('user-admin')) { // Simplified check for default admins
-        return { error: "No se puede eliminar el usuario administrador por defecto." };
-    }
-
-    // Security check: ensure admin can only delete users from their own company
-    const [userToDelete] = await query<User[] & RowDataPacket[]>(
-        'SELECT companyId FROM users WHERE id = ?', [userId]
-    );
-
-    if (!userToDelete || userToDelete.companyId !== session.companyId) {
-        return { error: "No tienes permiso para eliminar este usuario." };
-    }
-
-    await query('DELETE FROM users WHERE id = ?', [userId]);
-
-    revalidatePath("/users");
-    return { success: "Usuario eliminado con éxito." };
-}
-
-export async function createUser(data: z.infer<typeof userSchema>) {
-    const session = await getCurrentUser();
-    if (!session || session.role !== 'admin') {
-        return { error: "No autorizado." };
-    }
-
-    const validatedFields = userSchema.safeParse(data);
-    if (!validatedFields.success) {
-        return { error: "Datos proporcionados no válidos." };
-    }
-    const { name, email, companyId, role, password } = validatedFields.data;
-
-    const [existingUser] = await query<User[] & RowDataPacket[]>(
-        'SELECT id FROM users WHERE email = ?', [email]
-    );
-    if (existingUser) {
-        return { error: "Ya existe un usuario con este correo electrónico." };
-    }
-
-    const newId = `user-${Date.now()}`;
-    const newUser: User = {
-        id: newId,
-        name,
-        email,
-        companyId,
-        role,
-        createdAt: new Date().toISOString(),
-        // In a real app, hash the password here. Storing as plain text for demo only.
-        password: password || 'password123'
-    };
-
-    await query(
-        'INSERT INTO users (id, name, email, companyId, role, password, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?)',
-        [newUser.id, newUser.name, newUser.email, newUser.companyId, newUser.role, newUser.password, newUser.createdAt]
-    );
-
-    revalidatePath("/users");
-    return { success: `Usuario "${name}" creado con éxito.` };
-}
-
-export async function updateUser(data: z.infer<typeof userSchema>) {
-    const session = await getCurrentUser();
-    if (!session || session.role !== 'admin') {
-        return { error: "No autorizado." };
-    }
-
-    const validatedFields = userSchema.safeParse(data);
-    if (!validatedFields.success || !validatedFields.data.id) {
-        return { error: "Datos proporcionados no válidos." };
-    }
-    const { id, name, email, companyId, role, password } = validatedFields.data;
-
-    const [userToUpdate] = await query<User[] & RowDataPacket[]>(
-      'SELECT companyId FROM users WHERE id = ?', [id]
-    );
-    
-    if (!userToUpdate || userToUpdate.companyId !== session.companyId) {
-        return { error: "No tienes permiso para actualizar este usuario." };
-    }
-
-    const [existingEmail] = await query<User[] & RowDataPacket[]>(
-        'SELECT id FROM users WHERE email = ? AND id != ?', [email, id]
-    );
-    if (existingEmail) {
-        return { error: "Ya existe otro usuario con este correo electrónico." };
-    }
-    
-    if (password) {
-        await query(
-            'UPDATE users SET name = ?, email = ?, companyId = ?, role = ?, password = ? WHERE id = ?',
-            [name, email, companyId, role, password, id]
-        );
-    } else {
-        await query(
-            'UPDATE users SET name = ?, email = ?, companyId = ?, role = ? WHERE id = ?',
-            [name, email, companyId, role, id]
-        );
-    }
-
-    revalidatePath("/users");
-    return { success: `Usuario "${name}" actualizado con éxito.` };
-}
-
-// --- Company Actions ---
-export async function getCompanies(): Promise<Company[]> {
-    const session = await getCurrentUser();
-    if (!session) return [];
-    
-    return await query<Company[] & RowDataPacket[]>('SELECT * FROM companies');
-}
-
-
-// --- Zone Actions ---
-export async function getZones(): Promise<Zone[]> {
-    const session = await getCurrentUser();
-    if (!session) return [];
-    
-    const result = await query<Zone[] & RowDataPacket[]>(
-        'SELECT * FROM zones WHERE companyId = ? ORDER BY createdAt DESC',
-        [session.companyId]
-    );
-    return result;
-}
-
-export async function getZonesForPrint(fromZoneId: string, toZoneId: string): Promise<Zone[]> {
-    const session = await getCurrentUser();
-    if (!session) return [];
-
-    const allZones = await query<Zone[] & RowDataPacket[]>(
-        'SELECT * FROM zones WHERE companyId = ? ORDER BY name ASC',
-        [session.companyId]
-    );
-
-    const fromIndex = allZones.findIndex(z => z.id === fromZoneId);
-    const toIndex = allZones.findIndex(z => z.id === toZoneId);
-
-    if (fromIndex === -1 || toIndex === -1) {
-        return [];
-    }
-    
-    return allZones.slice(fromIndex, toIndex + 1);
-}
-
-export async function addZonesBatch(data: z.infer<typeof zoneBuilderSchema>) {
-    const session = await getCurrentUser();
-    if (!session) return { error: "No autorizado." };
-    
-    const validatedFields = zoneBuilderSchema.safeParse(data);
-    if (!validatedFields.success) {
-        return { error: "Datos proporcionados no válidos." };
-    }
-
-    const { streetPrefix, streetFrom, streetTo, rackPrefix, rackFrom, rackTo } = validatedFields.data;
-    const companyId = session.companyId; 
-    
-    const newZones: Omit<Zone, 'id' | 'createdAt'>[] = [];
-    for (let s = streetFrom; s <= streetTo; s++) {
-        for (let r = rackFrom; r <= rackTo; r++) {
-            const street = s.toString().padStart(2, '0');
-            const rack = r.toString().padStart(2, '0');
-            const zoneName = `${streetPrefix}${street}-${rackPrefix}${rack}`;
-            newZones.push({
-                name: zoneName,
-                description: `Zona ubicada en Calle ${street}, Estantería ${rack}`,
-                companyId: companyId,
-            });
+async function fetchFromAgentUncached(endpoint: string, options: RequestInit = {}) {
+    if (!API_AGENT_URL || !API_AGENT_TOKEN) throw new Error("Configuración de API incompleta.");
+    const url = `${API_AGENT_URL}${endpoint}`;
+    const headers = { 'Content-Type': 'application/json', 'Authorization': `Bearer ${API_AGENT_TOKEN}`, ...options.headers };
+    try {
+        const response = await fetch(url, { ...options, headers, next: { revalidate: 0 } });
+        if (!response.ok) {
+            const err = await response.json().catch(() => ({ message: response.statusText }));
+            throw new Error(err.message || `Error ${response.status}`);
         }
-    }
-    
-    if (newZones.length === 0) return { error: "No hay zonas para crear." };
-
-    // Insert new zones, ignoring duplicates on zone name for the same company
-    const values = newZones.map(z => [
-        `zone-${Date.now()}-${Math.random()}`, 
-        z.name, 
-        z.description, 
-        new Date(), 
-        z.companyId
-    ]);
-
-    const result = await query<ResultSetHeader>(
-      'INSERT IGNORE INTO zones (id, name, description, createdAt, companyId) VALUES ?',
-      [values]
-    );
-
-    if (result.affectedRows === 0) {
-        return { error: "No hay nuevas zonas para crear. Puede que ya existan." };
-    }
-
-    revalidatePath("/zones");
-    revalidatePath("/ean");
-    revalidatePath("/serials");
-    revalidatePath("/dashboard");
-    return { success: `${result.affectedRows} zonas creadas con éxito.` };
+        const ct = response.headers.get("content-type");
+        return ct && ct.includes("application/json") ? await response.json() : { success: true };
+    } catch (error: any) { throw new Error(error.message || "Error de conexión."); }
 }
 
-export async function updateZone(data: z.infer<typeof zoneSchema>) {
-    const session = await getCurrentUser();
-    if (!session) return { error: "No autorizado." };
-
-    const validatedFields = zoneSchema.safeParse(data);
-    if (!validatedFields.success || !validatedFields.data.id) {
-        return { error: "Datos proporcionados no válidos." };
-    }
-    const { id, name, description } = validatedFields.data;
-
-    const [zoneToUpdate] = await query<Zone[] & RowDataPacket[]>(
-        'SELECT companyId FROM zones WHERE id = ?', [id]
-    );
-
-    if (!zoneToUpdate || zoneToUpdate.companyId !== session.companyId) {
-        return { error: "No tienes permiso para actualizar esta zona." };
-    }
-
-    await query('UPDATE zones SET name = ?, description = ? WHERE id = ?', [name, description, id]);
-
-    revalidatePath("/zones");
-    revalidatePath("/ean");
-    revalidatePath("/serials");
-    revalidatePath("/dashboard");
-    return { success: `Zona "${name}" actualizada con éxito.` };
+export async function testAgentConnection() {
+    try {
+        const r = await fetchFromAgent('/api/health');
+        return { success: "Conexión exitosa con el agente." };
+    } catch (e: any) { return { error: e.message }; }
 }
 
-export async function deleteZone(zoneId: string) {
-    const session = await getCurrentUser();
-    if (!session) return { error: "No autorizado." };
-    
-    const [zoneToDelete] = await query<Zone[] & RowDataPacket[]>(
-        'SELECT name, companyId FROM zones WHERE id = ?', [zoneId]
-    );
-    
-    if (!zoneToDelete || zoneToDelete.companyId !== session.companyId) {
-        return { error: "No tienes permiso para eliminar esta zona." };
-    }
-    
-    await query('DELETE FROM zones WHERE id = ?', [zoneId]);
-    
-    revalidatePath("/zones");
-    revalidatePath("/ean");
-    revalidatePath("/serials");
-    revalidatePath("/dashboard");
-    return { success: `Zona "${zoneToDelete.name}" eliminada con éxito.` };
+export async function syncAuthToMySQL(user: { uid: string; email: string | null; name: string | null; }, initiatorId: string, company: User['company'] = 'BT') {
+    const payload = { id: user.uid, email: user.email, name: user.name || user.email?.split('@')[0], company, role: 'user' };
+    try {
+        await fetchFromAgent('/api/users/sync', { method: 'POST', body: JSON.stringify(payload) });
+        revalidatePath("/users");
+        return { success: "Sincronizado." };
+    } catch (e: any) { return { error: e.message }; }
 }
 
-
-// --- Master Product Actions ---
-export async function getProducts(): Promise<Product[]> {
-    return await query<Product[] & RowDataPacket[]>('SELECT * FROM products');
+export async function addZonesBatch(userId: string, company: User['company'], data: z.infer<typeof zoneBuilderSchema>) {
+    try {
+        await fetchFromAgent('/api/zones/batch', { method: 'POST', body: JSON.stringify({ ...data, company }) });
+        revalidatePath("/zones");
+        return { success: "Zonas creadas." };
+    } catch (e: any) { return { error: e.message }; }
 }
 
-export async function addProductsFromCsv(products: Product[]) {
-    const session = await getCurrentUser();
-    if (!session) {
-        return { error: "No autorizado." };
-    }
-
-    const validatedFields = productsCsvSchema.safeParse(products);
-    if (!validatedFields.success) {
-        return { error: "El formato del CSV no es válido." };
-    }
-    
-    if (products.length === 0) {
-      return { success: "No se encontraron artículos para importar." };
-    }
-
-    const values = validatedFields.data.map(p => [p.code, p.sku, p.description]);
-    const sql = "INSERT INTO products (code, sku, description) VALUES ? ON DUPLICATE KEY UPDATE sku=VALUES(sku), description=VALUES(description)";
-    
-    const result = await query<ResultSetHeader>(sql, [values]);
-
-    revalidatePath("/articles");
-    return { success: `${result.affectedRows} artículos importados o actualizados correctamente.` };
+export async function getProductsPage({ type, search, limit }: { type: 'ean' | 'serie'; search?: string; limit?: number; }) {
+    try {
+        const q = new URLSearchParams({ type });
+        if (search) q.set('search', search);
+        if (limit) q.set('limit', String(limit));
+        const data: any[] = await fetchFromAgent(`/api/products?${q.toString()}`);
+        return { products: data.map(p => ({ ...p, id: p.code })), error: null };
+    } catch (e: any) { return { products: [], error: e.message }; }
 }
 
-export async function validateEan(ean: string): Promise<{ exists: boolean; isSerial: boolean }> {
-    const [product] = await query<Product[] & RowDataPacket[]>(
-        'SELECT code FROM products WHERE code = ?', [ean]
-    );
-    const exists = !!product;
-  
-    let isSerial = true;
-    if (exists) {
-        const isEan = product.code.startsWith('779') && product.code.length === 13;
-        isSerial = !isEan;
-    }
-  
-    return { exists, isSerial };
+export async function addScansBatch(userId: string, scans: any[], zoneId: string, zoneName: string, countNumber: number) {
+    try {
+        await fetchFromAgent('/api/scans/ean-batch', { method: 'POST', body: JSON.stringify({ userId, scans, zoneId, zoneName, countNumber }) });
+        revalidatePath("/dashboard");
+        return { success: "Carga completada." };
+    } catch (e: any) { return { error: e.message }; }
 }
 
-export async function deleteAllProducts() {
-    const session = await getCurrentUser();
-    if (!session) return { error: "No autorizado." };
-    
-    // In a multi-tenant app, you'd add a companyId to products. Here we clear all.
-    await query('DELETE FROM products');
-
-    revalidatePath("/articles");
-    revalidatePath("/ean");
-    revalidatePath("/serials");
-    return { success: "Todos los artículos del maestro han sido eliminados." };
+export async function addSerialsBatch(userId: string, serials: string[], zoneId: string, countNumber: number) {
+    try {
+        await fetchFromAgent('/api/scans/series-batch', { method: 'POST', body: JSON.stringify({ userId, serials, zoneId, countNumber }) });
+        revalidatePath("/dashboard");
+        return { success: "Series cargadas." };
+    } catch (e: any) { return { error: e.message }; }
 }
 
-
-// --- Article Scan Actions ---
-export async function getScannedArticles(): Promise<ScannedArticle[]> {
-    const session = await getCurrentUser();
-    if (!session) return [];
-
-    const sql = `
-        SELECT sa.*, z.name as zoneName 
-        FROM scannedArticles sa
-        LEFT JOIN zones z ON sa.zoneId = z.id
-        WHERE sa.companyId = ?
-        ORDER BY sa.scannedAt DESC
-    `;
-    const articles = await query<ScannedArticle[] & RowDataPacket[]>(sql, [session.companyId]);
-    return articles;
+export async function getSeriesCountsReportData(company: string) {
+    try { return await fetchFromAgent(`/api/reports/counts-report/series?company=${company}`); }
+    catch (e) { return []; }
 }
 
-export async function addScansBatch(scans: z.infer<typeof scanBatchSchema>) {
-    const session = await getCurrentUser();
-    if (!session) return { error: "No autorizado." };
-    
-    const validatedFields = scanBatchSchema.safeParse(scans);
-    if (!validatedFields.success || validatedFields.data.length === 0) {
-        return { error: "Datos de lote no válidos." };
-    }
-    
-    const companyId = session.companyId; 
-    const userId = session.id;
+export async function getSkuSummaryData(company: string) {
+    try { return await fetchFromAgent(`/api/reports/sku-summary/all?company=${company}`); }
+    catch (e) { return []; }
+}
 
-    const eanList = validatedFields.data.map(s => s.ean);
-    const productsInDb = await query<Product[] & RowDataPacket[]>(
-      'SELECT code, sku, description FROM products WHERE code IN (?)', [eanList]
-    );
-    const productMap = new Map(productsInDb.map(p => [p.code, p]));
-    
-    const values = validatedFields.data.map((scan, index) => {
-        const productInfo = productMap.get(scan.ean);
-        return [
-            `scan-batch-${Date.now()}-${index}`,
-            scan.ean,
-            productInfo?.sku || 'N/A',
-            productInfo?.description || 'Producto no encontrado',
-            scan.scannedAt,
-            scan.zoneId,
-            userId,
-            scan.countNumber,
-            false, // isSerial
-            companyId
-        ];
+export async function getSkuSummaryByZoneData(company: string, zoneId?: string | null) {
+    try {
+        const q = new URLSearchParams({ company });
+        if (zoneId && zoneId !== 'all') q.set('zoneId', zoneId);
+        return await fetchFromAgent(`/api/reports/sku-summary/by-zone?${q.toString()}`);
+    } catch (e) { return []; }
+}
+
+export async function getZoneSummaryData(company: string) {
+    try { return await fetchFromAgent(`/api/reports/zone-summary/ean?company=${company}`); }
+    catch (e) { return []; }
+}
+
+export async function getZoneSummarySeriesData(company: string) {
+    try { return await fetchFromAgent(`/api/reports/zone-summary/series?company=${company}`); }
+    catch (e) { return []; }
+}
+
+export async function getDashboardStatsServer(userId: string) {
+    try { return await fetchFromAgent(`/api/dashboard-stats/${userId}`); }
+    catch (e: any) { throw e; }
+}
+
+export async function getZones(company: string): Promise<Zone[]> {
+    try { return await fetchFromAgent(`/api/zones?company=${company}`); }
+    catch (e) { return []; }
+}
+
+export async function refreshProductsInLocalStorage(startAfter?: string) {
+    try {
+        // En el primer lote también se pide el total real (antes se usaba el tamaño del lote).
+        const [rows, count] = await Promise.all([
+            fetchFromAgent(`/api/products?limit=20000&lastDocId=${encodeURIComponent(startAfter || '')}`),
+            startAfter ? Promise.resolve(null) : fetchFromAgent('/api/products/count').catch(() => null),
+        ]);
+        // Solo los campos que usa el escaneo offline: menos datos hacia el navegador.
+        const data = (rows as any[]).map(p => ({ code: p.code, sku: p.sku, description: p.description, type: p.type }));
+        return { data, lastDocId: data.length > 0 ? data[data.length-1].code : null, totalProducts: count?.total ?? data.length, error: null };
+    } catch (e: any) { return { error: e.message, data: null, lastDocId: null, totalProducts: 0 }; }
+}
+
+export async function refreshZonesInLocalStorage(companyId: string) {
+    try {
+        const data = await fetchFromAgent(`/api/zones?company=${companyId}`);
+        return { data, error: null };
+    } catch (e: any) { return { error: e.message, data: null }; }
+}
+
+// --- Funciones restauradas del commit 3efb792 (perdidas en 642590d) ---
+
+export async function syncAllCompanyUsers(initiatorId: string, company: User['company']) {
+  try {
+    const result = await fetchFromAgent('/api/users/bulk-sync', {
+        method: 'POST',
+        body: JSON.stringify({ company }),
     });
-
-    if (values.length === 0) return { success: "No hay nuevos escaneos para agregar." };
-
-    await query(
-        'INSERT INTO scannedArticles (id, ean, sku, description, scannedAt, zoneId, userId, countNumber, isSerial, companyId) VALUES ?',
-        [values]
-    );
-
-    revalidatePath("/ean");
-    revalidatePath("/scans");
-    revalidatePath("/dashboard");
-    revalidatePath("/report");
-    revalidatePath("/sku-summary");
-    revalidatePath("/zone-summary");
-    return { success: `Se cargaron ${values.length} escaneos con éxito.` };
+    revalidatePath("/users");
+    return { success: result.message };
+  } catch (error: any) {
+      console.error("Error in syncAllCompanyUsers:", error);
+      return { error: `Error al sincronizar usuarios: ${error.message}` };
+  }
 }
 
-export async function deleteScanByEan(ean: string) {
-    const session = await getCurrentUser();
-    if (!session) return { error: "No autorizado." };
-
-    const result = await query<ResultSetHeader>(
-        'DELETE FROM scannedArticles WHERE ean = ? AND companyId = ?',
-        [ean, session.companyId]
-    );
-
-    if (result.affectedRows === 0) {
-      return { error: "No se encontraron escaneos para este código." };
+export async function createUser(data: z.infer<typeof userSchema>, initiatorId: string) {
+    try {
+        const result = await fetchFromAgent('/api/users/create', {
+            method: 'POST',
+            body: JSON.stringify(data),
+        });
+        revalidatePath("/users");
+        return { success: result.message };
+    } catch (error: any) {
+        return { error: error.message };
     }
-
-    revalidatePath("/scans");
-    revalidatePath("/ean");
-    revalidatePath("/serials");
-    revalidatePath("/dashboard");
-    revalidatePath("/report");
-    revalidatePath("/sku-summary");
-    revalidatePath("/zone-summary");
-    return { success: `Se eliminaron ${result.affectedRows} registros para el código ${ean}.` };
 }
 
-export async function deleteAllScans() {
-    const session = await getCurrentUser();
-    if (!session) return { error: "No autorizado." };
-    
-    await query('DELETE FROM scannedArticles WHERE companyId = ?', [session.companyId]);
-
-    revalidatePath("/scans");
-    revalidatePath("/ean");
-    revalidatePath("/serials");
-    revalidatePath("/dashboard");
-    revalidatePath("/report");
-    revalidatePath("/sku-summary");
-    revalidatePath("/zone-summary");
-
-    return { success: "Todos los artículos escaneados para tu empresa han sido eliminados." };
-}
-
-export async function addSerialsBatch(serials: string[], zoneId: string, countNumber: number) {
-    const session = await getCurrentUser();
-    if (!session) return { error: "No autorizado." };
-
-    const validatedFields = serialBatchSchema.safeParse({ serials, zoneId, countNumber });
-    if (!validatedFields.success || serials.length === 0) {
-        return { error: "Datos de lote de series no válidos." };
+export async function updateUser(userId: string, data: z.infer<typeof userSchema>, initiatorId: string) {
+   try {
+        const result = await fetchFromAgent(`/api/users/${userId}`, {
+            method: 'PUT',
+            body: JSON.stringify(data),
+        });
+        revalidatePath("/users");
+        return { success: result.message };
+    } catch (error: any) {
+        return { error: error.message };
     }
-
-    const productsInDb = await query<Product[] & RowDataPacket[]>(
-      'SELECT code, sku, description FROM products WHERE code IN (?)', [serials]
-    );
-    const productMap = new Map(productsInDb.map(p => [p.code, p]));
-
-    const values = serials.map((serial, index) => {
-      const productInfo = productMap.get(serial);
-      if (!productInfo) return null; // Should not happen if validateEan is used on client
-      return [
-        `serial-batch-${Date.now()}-${index}`,
-        serial,
-        productInfo.sku,
-        productInfo.description,
-        new Date(),
-        zoneId,
-        session.id,
-        countNumber,
-        true, // isSerial
-        session.companyId
-      ];
-    }).filter(v => v !== null);
-    
-    if (values.length === 0) return { success: "No hay nuevas series para agregar." };
-
-    await query(
-      'INSERT INTO scannedArticles (id, ean, sku, description, scannedAt, zoneId, userId, countNumber, isSerial, companyId) VALUES ?',
-      [values]
-    );
-
-    revalidatePath("/scans");
-    revalidatePath("/serials");
-    revalidatePath("/dashboard");
-    revalidatePath("/report");
-    revalidatePath("/sku-summary");
-    revalidatePath("/zone-summary");
-    return { success: `Se cargaron ${values.length} números de serie con éxito.` };
 }
 
-// --- Dashboard & Report Actions ---
-export async function getDashboardStats() {
-    const session = await getCurrentUser();
-    if (!session) {
-        return { eanScansToday: 0, seriesScansToday: 0, activeZones: 0, totalItems: 0, chartData: [] };
+export async function deleteUser(userId: string, initiatorId: string) {
+  try {
+    const result = await fetchFromAgent(`/api/users/${userId}`, { method: 'DELETE' });
+    revalidatePath("/users");
+    return { success: result.message };
+  } catch (error: any) {
+    return { error: error.message };
+  }
+}
+
+export async function updateZone(data: z.infer<typeof zoneSchema>, initiatorId: string) {
+    if (!data.id) return { error: "ID de zona no proporcionado." };
+    try {
+        const result = await fetchFromAgent(`/api/zones/${data.id}`, {
+            method: 'PUT',
+            body: JSON.stringify({ name: data.name, description: data.description }),
+        });
+        revalidatePath("/zones");
+        return { success: result.message };
+    } catch (error: any) {
+        return { error: error.message };
     }
-    const companyId = session.companyId;
-
-    const todayStart = new Date();
-    todayStart.setHours(0, 0, 0, 0);
-
-    const [scansToday] = await query<RowDataPacket[]>(
-        `SELECT 
-            SUM(CASE WHEN isSerial = 0 THEN 1 ELSE 0 END) as eanScansToday,
-            SUM(CASE WHEN isSerial = 1 THEN 1 ELSE 0 END) as seriesScansToday
-         FROM scannedArticles WHERE companyId = ? AND scannedAt >= ?`,
-        [companyId, todayStart]
-    );
-
-    const [totals] = await query<RowDataPacket[]>(
-        `SELECT 
-            (SELECT COUNT(*) FROM zones WHERE companyId = ?) as activeZones,
-            (SELECT COUNT(*) FROM scannedArticles WHERE companyId = ?) as totalItems
-        `, [companyId, companyId]
-    );
-
-    const chartDataResult = await query<RowDataPacket[]>(
-        `SELECT 
-            z.name,
-            SUM(CASE WHEN sa.countNumber = 1 THEN 1 ELSE 0 END) as count1,
-            SUM(CASE WHEN sa.countNumber = 2 THEN 1 ELSE 0 END) as count2,
-            SUM(CASE WHEN sa.countNumber = 3 THEN 1 ELSE 0 END) as count3
-         FROM scannedArticles sa
-         JOIN zones z ON sa.zoneId = z.id
-         WHERE sa.companyId = ?
-         GROUP BY z.name`,
-        [companyId]
-    );
-    
-    return {
-        eanScansToday: Number(scansToday.eanScansToday) || 0,
-        seriesScansToday: Number(scansToday.seriesScansToday) || 0,
-        activeZones: Number(totals.activeZones) || 0,
-        totalItems: Number(totals.totalItems) || 0,
-        chartData: chartDataResult
-    };
 }
 
-export type CountsReportItem = {
-    key: string;
+export async function deleteZone(zoneId: string, initiatorId: string) {
+    try {
+        const result = await fetchFromAgent(`/api/zones/${zoneId}`, { method: 'DELETE' });
+        revalidatePath("/zones");
+        return { success: result.message };
+    } catch (error: any) {
+        return { error: error.message };
+    }
+}
+
+export async function deleteZones(
+  initiatorId: string,
+  options: { all: boolean; from?: string; to?: string },
+  company: User['company']
+): Promise<{ success?: string; error?: string }> {
+  try {
+    const payload = { ...options, company };
+    const result = await fetchFromAgent('/api/zones/batch-delete', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+    });
+    revalidatePath("/zones");
+    return { success: result.message };
+  } catch (error: any) {
+    return { error: error.message };
+  }
+}
+
+export async function addEanProduct(data: z.infer<typeof eanProductSchema>, userId: string) {
+    return addProduct(data, 'ean', "/articles-ean");
+}
+
+export async function addSeriesProduct(data: z.infer<typeof eanProductSchema>, userId: string) {
+    return addProduct(data, 'serie', "/articles-series");
+}
+
+async function addProduct(data: z.infer<typeof eanProductSchema>, type: 'ean' | 'serie', revalidate: string) {
+    try {
+        await fetchFromAgent('/api/products', {
+            method: 'POST',
+            body: JSON.stringify({ ...data, type }),
+        });
+        revalidatePath(revalidate);
+        return { success: `Artículo "${data.code}" creado con éxito.` };
+    } catch (error: any) {
+        return { error: error.message };
+    }
+}
+
+type CsvProduct = { code: string; sku: string; description: string; };
+
+async function processProductCsv(products: CsvProduct[], type: 'ean' | 'serie', userId: string) {
+    if (!products || products.length === 0) return { error: "No se proporcionaron productos." };
+    const path = type === 'ean' ? "/articles-ean" : "/articles-series";
+    
+    try {
+        const result = await fetchFromAgent('/api/products/batch', {
+            method: 'POST',
+            body: JSON.stringify({ products, type }),
+        });
+        revalidatePath(path);
+        return { success: result.message };
+    } catch (error: any) {
+        return { error: error.message };
+    }
+}
+
+export async function addEanProductsFromCsv(products: CsvProduct[], userId: string) {
+    return processProductCsv(products, 'ean', userId);
+}
+
+export async function addSeriesProductsFromCsvChunk(products: CsvProduct[], userId: string) {
+    if (!products || products.length === 0) return { error: "No se proporcionaron productos para este lote." };
+
+    try {
+        const result = await fetchFromAgent('/api/products/batch', {
+            method: 'POST',
+            body: JSON.stringify({ products, type: 'serie' }),
+        });
+        // No revalidate here to avoid doing it on every chunk
+        return { success: true, count: result.count };
+    } catch (error: any) {
+        return { error: error.message };
+    }
+}
+
+export async function deleteAllProducts(type: 'ean' | 'serie', userId: string) {
+    try {
+        const result = await fetchFromAgent(`/api/products/type/${type}`, { method: 'DELETE' });
+        const path = type === 'ean' ? "/articles-ean" : "/articles-series";
+        revalidatePath(path);
+        return { success: result.message };
+    } catch (error: any) {
+        return { error: error.message };
+    }
+}
+
+type StagedScan = {
     ean: string;
     sku: string;
     description: string;
-    count1_user: string | null;
-    count1_zone: string | null;
-    count2_user: string | null;
-    count2_zone: string | null;
-    count3_user: string | null;
-    count3_zone: string | null;
+    quantity: number;
+    lastScannedAt: string;
 }
 
-export async function getCountsReport(): Promise<CountsReportItem[]> {
-    const session = await getCurrentUser();
-    if (!session) return [];
-
-    const sql = `
-        SELECT
-            p.code AS ean,
-            p.sku,
-            p.description,
-            MAX(CASE WHEN sa.countNumber = 1 THEN u1.name ELSE NULL END) AS count1_user,
-            MAX(CASE WHEN sa.countNumber = 1 THEN z1.name ELSE NULL END) AS count1_zone,
-            MAX(CASE WHEN sa.countNumber = 2 THEN u2.name ELSE NULL END) AS count2_user,
-            MAX(CASE WHEN sa.countNumber = 2 THEN z2.name ELSE NULL END) AS count2_zone,
-            MAX(CASE WHEN sa.countNumber = 3 THEN u3.name ELSE NULL END) AS count3_user,
-            MAX(CASE WHEN sa.countNumber = 3 THEN z3.name ELSE NULL END) AS count3_zone
-        FROM
-            (SELECT DISTINCT ean FROM scannedArticles WHERE companyId = ?) AS distinct_eans
-        LEFT JOIN products p ON distinct_eans.ean = p.code
-        LEFT JOIN scannedArticles sa ON p.code = sa.ean AND sa.companyId = ?
-        LEFT JOIN users u1 ON sa.userId = u1.id AND sa.countNumber = 1
-        LEFT JOIN zones z1 ON sa.zoneId = z1.id AND sa.countNumber = 1
-        LEFT JOIN users u2 ON sa.userId = u2.id AND sa.countNumber = 2
-        LEFT JOIN zones z2 ON sa.zoneId = z2.id AND sa.countNumber = 2
-        LEFT JOIN users u3 ON sa.userId = u3.id AND sa.countNumber = 3
-        LEFT JOIN zones z3 ON sa.zoneId = z3.id AND sa.countNumber = 3
-        GROUP BY
-            p.code, p.sku, p.description
-        ORDER BY
-            p.code;
-    `;
-    const reportData = await query<(CountsReportItem & RowDataPacket)[]>(sql, [session.companyId, session.companyId]);
-    return reportData.map(item => ({ ...item, key: item.ean }));
+export async function deleteScanByEan(ean: string, userId: string) {
+    try {
+        await fetchFromAgent(`/api/scans/ean/${ean}`, { method: 'DELETE' });
+        return { success: `Escaneos para ${ean} eliminados.` };
+    } catch(error: any) {
+        return { error: error.message };
+    }
 }
 
-export type SkuSummaryItem = {
-    sku: string;
-    description: string;
-    count1: number;
-    count2: number;
-    count3: number;
-    total: number;
-};
+export async function deleteAllScans(userId: string) {
+    try {
+        await fetchFromAgent('/api/scans/all', { method: 'DELETE' });
+        revalidatePath("/scans");
+        revalidatePath("/dashboard");
+        revalidatePath("/company-sessions");
+        return { success: `Todos los escaneos han sido eliminados.` };
+    } catch (error: any) {
+        return { error: error.message };
+    }
+}
 
-export async function getSkuSummary(): Promise<SkuSummaryItem[]> {
-    const session = await getCurrentUser();
-    if (!session) return [];
+export async function getFlatSerialScans(companyId: string) {
+    try {
+        const flatSerialScans = await fetchFromAgent(`/api/reports/flat-serial-scans?company=${companyId}`);
+        return { flatSerialScans, error: null };
+    } catch (error: any) {
+        return { flatSerialScans: [], error: error.message };
+    }
+}
 
-    const sql = `
-        SELECT
-            sku,
-            MAX(description) as description,
-            SUM(CASE WHEN countNumber = 1 THEN 1 ELSE 0 END) as count1,
-            SUM(CASE WHEN countNumber = 2 THEN 1 ELSE 0 END) as count2,
-            SUM(CASE WHEN countNumber = 3 THEN 1 ELSE 0 END) as count3,
-            COUNT(*) as total
-        FROM scannedArticles
-        WHERE companyId = ? AND sku IS NOT NULL AND sku != 'N/A'
-        GROUP BY sku
-        ORDER BY sku;
-    `;
-    const summaryData = await query<(SkuSummaryItem & RowDataPacket)[]>(sql, [session.companyId]);
-    return summaryData;
+export async function getFlatEanScans(companyId: string) {
+    try {
+        const flatEanScans = await fetchFromAgent(`/api/reports/flat-ean-scans?company=${companyId}`);
+        return { flatEanScans, error: null };
+    } catch (error: any) {
+        return { flatEanScans: [], error: error.message };
+    }
+}
+
+export async function deleteSingleSerialScan(serialNumber: string, countNumber: number, userId: string, zoneName: string) {
+    try {
+        await fetchFromAgent(`/api/scans/series/${serialNumber}`, {
+            method: 'DELETE',
+            body: JSON.stringify({ countNumber, userId, zoneName }),
+        });
+        revalidatePath("/serials-history");
+        return { success: `Escaneo para la serie ${serialNumber} eliminado.` };
+    } catch (error: any) {
+        return { error: error.message };
+    }
+}
+
+export async function deleteCompanySession(
+  sessionId: string,
+  sessionType: 'ean' | 'serie',
+  initiatorId: string
+): Promise<{ success?: string; error?: string }> {
+    try {
+        const result = await fetchFromAgent(`/api/sessions/company`, {
+            method: 'DELETE',
+            body: JSON.stringify({ sessionId, sessionType }),
+        });
+        revalidatePath("/company-sessions");
+        return { success: result.message };
+    } catch (error: any) {
+        return { error: error.message };
+    }
+}
+
+export async function getEanChartData(company: string) {
+      try {
+        return await fetchFromAgent(`/api/reports/ean-chart-data?company=${company}`);
+    } catch (error: any) {
+        console.error("Server Action Error: getEanChartData", error);
+        return [];
+    }
+}
+
+export async function getSeriesChartData(company: string) {
+      try {
+        return await fetchFromAgent(`/api/reports/series-chart-data?company=${company}`);
+    } catch (error: any) {
+        console.error("Server Action Error: getSeriesChartData", error);
+        return [];
+    }
+}
+
+export async function getUsers(company: string) {
+    try {
+        return await fetchFromAgent(`/api/users?company=${company}`);
+    } catch (error: any) {
+        console.error("Server Action Error: getUsers", error);
+        return [];
+    }
+}
+
+export async function getEanSessions(userId: string): Promise<{ data: any[] | null; error: string | null, debugData?: any }> {
+    try {
+        const data = await fetchFromAgent(`/api/sessions/ean?userId=${userId}`);
+        return { data, error: null };
+    } catch (error: any) {
+        return { data: null, error: error.message };
+    }
+}
+
+export async function getSeriesScans(userId: string): Promise<{ data: any[] | null; error: string | null, debugData?: any }> {
+    try {
+        const data = await fetchFromAgent(`/api/scans/series?userId=${userId}`);
+        return { data, error: null };
+    } catch (error: any) {
+        return { data: null, error: error.message };
+    }
+}
+
+export async function getCompanyEanSessions(company: string): Promise<{ data: any[] | null; error: string | null }> {
+    try {
+        const data = await fetchFromAgent(`/api/sessions/company/ean?company=${company}`);
+        return { data, error: null };
+    } catch (error: any) {
+        return { data: null, error: error.message };
+    }
+}
+
+export async function getCompanySeriesScans(company: string): Promise<{ data: any[] | null; error: string | null }> {
+    try {
+        const data = await fetchFromAgent(`/api/sessions/company/series?company=${company}`);
+        return { data, error: null };
+    } catch (error: any) {
+        return { data: null, error: error.message };
+    }
+}
+
+export async function getCountsReportData(company: string): Promise<CountsReportItem[]> {
+    try {
+        return await fetchFromAgent(`/api/reports/counts-report/ean?company=${company}`);
+    } catch (error: any) {
+        console.error("Server Action Error: getCountsReportData", error);
+        return [];
+    }
+}
+
+export async function getArchivedInventoryDetails(inventoryId: string, company: string): Promise<{ data: any; error: string | null }> {
+    if (!inventoryId || !company) return { data: null, error: "ID de inventario y empresa son requeridos." };
+    try {
+        const data = await fetchFromAgent(`/api/inventory/archives/${inventoryId}?company=${company}`);
+        return { data, error: null };
+    } catch (error: any) {
+        return { data: null, error: error.message };
+    }
+}
+
+// --- Funciones restauradas del commit 3efb792 (perdidas en 642590d) ---
+
+export async function archiveAndClearInventory(userId: string, company: string, name: string): Promise<{ success?: string; error?: string }> {
+    try {
+        const result = await fetchFromAgent('/api/inventory/archive', {
+            method: 'POST',
+            body: JSON.stringify({ userId, company, name }),
+        });
+        revalidatePath("/admin/inventory");
+        revalidatePath("/dashboard");
+        revalidatePath("/scans");
+        revalidatePath("/serials-history");
+        return { success: result.message };
+    } catch (error: any) {
+        return { error: error.message };
+    }
+}
+
+export async function getArchivedInventories(company: string): Promise<any[] | null> {
+    if (!company) return null;
+    try {
+        return await fetchFromAgent(`/api/inventory/archives?company=${company}`);
+    } catch (error) {
+        console.error("Server Action Error: getArchivedInventories", error);
+        return null;
+    }
+}
+
+export async function deleteArchivedInventory(inventoryId: string, company: string): Promise<{ success?: string; error?: string }> {
+  if (!inventoryId || !company) return { error: "ID de inventario y empresa son requeridos." };
+  try {
+    const result = await fetchFromAgent(`/api/inventory/archives/${inventoryId}?company=${company}`, {
+      method: 'DELETE',
+    });
+    revalidatePath("/admin/inventory");
+    return { success: result.message };
+  } catch (error: any) {
+    return { error: error.message };
+  }
+}
+
+// --- Acciones combinadas ---
+// Next.js ejecuta las server actions de a una por vez desde el navegador, así que un
+// Promise.all de varias acciones en el cliente igual corre en serie. Estas variantes
+// hacen las llamadas en paralelo del lado del servidor y vuelven en un solo viaje.
+
+export async function getDashboardData(userId: string, company: string) {
+    return Promise.all([getDashboardStatsServer(userId), getEanChartData(company), getSeriesChartData(company)]);
 }
 
 
-export type ZoneSummaryItem = {
-    zoneName: string;
-    count1: number;
-    count2: number;
-    count3: number;
-    total: number;
-};
 
-export async function getZoneSummary(): Promise<ZoneSummaryItem[]> {
-    const session = await getCurrentUser();
-    if (!session) return [];
-    
-    const sql = `
-        SELECT
-            z.name as zoneName,
-            SUM(CASE WHEN sa.countNumber = 1 THEN 1 ELSE 0 END) as count1,
-            SUM(CASE WHEN sa.countNumber = 2 THEN 1 ELSE 0 END) as count2,
-            SUM(CASE WHEN sa.countNumber = 3 THEN 1 ELSE 0 END) as count3,
-            COUNT(sa.id) as total
-        FROM zones z
-        JOIN scannedArticles sa ON z.id = sa.zoneId
-        WHERE z.companyId = ?
-        GROUP BY z.name
-        ORDER BY z.name;
-    `;
-    const summaryData = await query<(ZoneSummaryItem & RowDataPacket)[]>(sql, [session.companyId]);
-    return summaryData;
+export async function getSkuSummaryByZonePageData(company: string, zoneId?: string | null) {
+    return Promise.all([getZones(company), getSkuSummaryByZoneData(company, zoneId)]);
+}
+
+// --- Listados paginados en el servidor (el navegador recibe solo la página visible) ---
+
+export type PagedResult<T> = { rows: T[]; total: number; page: number; pageSize: number; error?: string };
+type PageQuery = { page?: number; pageSize?: number; search?: string; filter?: string };
+
+function pagedQueryString(params: Record<string, string | number | undefined | null>) {
+    const q = new URLSearchParams();
+    for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== null && v !== "") q.set(k, String(v));
+    return q.toString();
+}
+
+async function fetchPaged<T>(path: string, params: Record<string, any>): Promise<PagedResult<T>> {
+    try {
+        return await fetchFromAgent(`${path}?${pagedQueryString(params)}`);
+    } catch (e: any) {
+        return { rows: [], total: 0, page: params.page || 1, pageSize: params.pageSize || 0, error: e.message };
+    }
+}
+
+/** Historial de escaneos de series. pageSize = 0 trae todo (para exportar). */
+export async function getSerialScansPage(company: string, { page = 1, pageSize = 15, search }: PageQuery = {}) {
+    return fetchPaged<any>("/api/paged/serial-scans", { company, page, pageSize, search });
+}
+
+/** Auditoría de series. filter: all | missing_c1 | missing_c2 | needs_c3. pageSize = 0 trae todo. */
+export async function getSeriesAuditPage(company: string, { page = 1, pageSize = 15, search, filter }: PageQuery = {}) {
+    return fetchPaged<any>("/api/paged/series-audit", { company, page, pageSize, search, filter: filter === "all" ? undefined : filter });
+}
+
+/** Resumen de sesiones (sin el detalle de cada escaneo), por empresa o por usuario. */
+export async function getSessionsSummary(by: { company?: string; userId?: string }): Promise<{ data: any[]; error: string | null }> {
+    try {
+        return { data: await fetchFromAgent(`/api/sessions/summary?${pagedQueryString(by)}`), error: null };
+    } catch (e: any) {
+        return { data: [], error: e.message };
+    }
+}
+
+/** Detalle de una sesión, se pide al abrir "Ver detalles". */
+export async function getSessionDetails(params: { type: "ean" | "serie"; sessionId?: string; userId?: string; zoneId?: string | null; countNumber?: number }) {
+    try {
+        return { data: await fetchFromAgent(`/api/sessions/details?${pagedQueryString(params as any)}`) as any[], error: null };
+    } catch (e: any) {
+        return { data: [] as any[], error: e.message as string };
+    }
 }

@@ -1,7 +1,6 @@
-
 "use client";
 
-import type { ZoneSummaryItem } from "@/lib/actions";
+import type { ZoneSummaryItem } from "./page";
 import { useState, useMemo } from "react";
 import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
@@ -48,25 +47,54 @@ export function ZoneSummaryTable({ data }: { data: ZoneSummaryItem[] }) {
                 <TableHead className="text-center">Conteo 1</TableHead>
                 <TableHead className="text-center">Conteo 2</TableHead>
                 <TableHead className="text-center">Conteo 3</TableHead>
-                <TableHead className="text-center">Total Escaneado</TableHead>
+                <TableHead className="text-center">Diferencia</TableHead>
+                <TableHead className="text-center">Conteo Final</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
               {filteredData.length > 0 ? (
-                filteredData.map((item) => (
-                  <TableRow key={item.zoneName}>
-                    <TableCell className="font-medium">{item.zoneName}</TableCell>
-                    <TableCell className="text-center">{item.count1}</TableCell>
-                    <TableCell className="text-center">{item.count2}</TableCell>
-                    <TableCell className="text-center">{item.count3}</TableCell>
-                    <TableCell className="text-center">
-                        <Badge variant="secondary">{item.total}</Badge>
-                    </TableCell>
-                  </TableRow>
-                ))
+                filteredData.map((item) => {
+                  const difference = (item.count1 > 0 && item.count2 > 0) ? item.count1 - item.count2 : 0;
+                  const finalCount = item.count3 > 0 ? item.count3 : (difference === 0 ? item.count1 : null);
+
+                  return (
+                    <TableRow key={item.zoneName}>
+                        <TableCell className="font-medium">{item.zoneName}</TableCell>
+                        <TableCell className="text-center">
+                            {item.count1 > 0 ? (
+                                <Badge className="bg-blue-100 text-blue-800 hover:bg-blue-100/80">{item.count1}</Badge>
+                            ) : '-'}
+                        </TableCell>
+                        <TableCell className="text-center">
+                            {item.count2 > 0 ? (
+                                <Badge className="bg-violet-100 text-violet-800 hover:bg-violet-100/80">{item.count2}</Badge>
+                            ) : '-'}
+                        </TableCell>
+                        <TableCell className="text-center">
+                            {item.count3 > 0 ? (
+                                <Badge className="bg-green-100 text-green-800 hover:bg-green-100/80">{item.count3}</Badge>
+                            ) : '-'}
+                        </TableCell>
+                        <TableCell className="text-center">
+                            {difference !== 0 ? (
+                                <Badge variant="destructive">{difference}</Badge>
+                            ) : (
+                                "-"
+                            )}
+                        </TableCell>
+                        <TableCell className="text-center">
+                            {finalCount !== null ? (
+                                <Badge variant="secondary">{finalCount}</Badge>
+                            ) : (
+                                "-"
+                            )}
+                        </TableCell>
+                    </TableRow>
+                  );
+                })
               ) : (
                 <TableRow>
-                  <TableCell colSpan={5} className="h-24 text-center">
+                  <TableCell colSpan={6} className="h-24 text-center">
                     {searchTerm ? "No se encontraron zonas con ese criterio." : "No hay datos de resumen disponibles."}
                   </TableCell>
                 </TableRow>

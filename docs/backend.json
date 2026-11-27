@@ -1,0 +1,189 @@
+
+{
+  "entities": {
+    "User": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "title": "User",
+      "type": "object",
+      "description": "Represents a user account for the ZoneScan application.",
+      "properties": {
+        "name": { "type": "string", "description": "The user's full name." },
+        "email": { "type": "string", "format": "email", "description": "The user's email address." },
+        "role": { "type": "string", "enum": ["admin", "user"], "description": "The user's role." },
+        "company": { "type": "string", "enum": ["BT", "SC", "CM"], "description": "The company the user belongs to." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "The timestamp of when the user was created." }
+      },
+      "required": ["name", "email", "role", "company", "createdAt"]
+    },
+    "Product": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "title": "Product",
+      "type": "object",
+      "description": "Represents an article (EAN or Serial) in the master data.",
+      "properties": {
+        "code": { "type": "string", "description": "The unique EAN or Serial code." },
+        "sku": { "type": "string", "description": "The internal Stock Keeping Unit." },
+        "description": { "type": "string", "description": "The product description." },
+        "type": { "type": "string", "enum": ["ean", "serie"], "description": "The type of the product code." }
+      },
+      "required": ["code", "sku", "description", "type"]
+    },
+    "Zone": {
+      "title": "Zone",
+      "type": "object",
+      "description": "Represents a logistical zone for scanning.",
+      "properties": {
+        "name": { "type": "string", "description": "The unique name of the zone." },
+        "description": { "type": "string", "description": "A description of the zone." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "The timestamp of when the zone was created." },
+        "company": { "type": "string", "enum": ["BT", "SC", "CM"], "description": "The company that owns this zone." }
+      },
+      "required": ["name", "createdAt", "company"]
+    },
+    "SessionEAN": {
+      "title": "EAN Scan Session",
+      "type": "object",
+      "description": "Represents a batch of EAN scans uploaded in a single session.",
+      "properties": {
+        "userId": { "type": "string" },
+        "userName": { "type": "string" },
+        "userCompany": { "type": "string" },
+        "zoneId": { "type": "string" },
+        "zoneName": { "type": "string" },
+        "countNumber": { "type": "number", "enum": [1, 2, 3] },
+        "syncDate": { "type": "string", "format": "date-time" },
+        "articles": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "ean": { "type": "string" },
+              "sku": { "type": "string" },
+              "description": { "type": "string" },
+              "quantity": { "type": "number" }
+            },
+            "required": ["ean", "sku", "quantity"]
+          }
+        }
+      },
+      "required": ["userId", "userName", "userCompany", "zoneId", "zoneName", "countNumber", "syncDate", "articles"]
+    },
+    "ScanSeries": {
+        "title": "Serial Scan Record",
+        "type": "object",
+        "description": "Represents all scan records for a single, unique serial number.",
+        "properties": {
+            "C1_Escaneos": {
+                "type": "array",
+                "items": { "$ref": "#/backend/entities/ScanSeries/definitions/scanEntry" }
+            },
+            "C2_Escaneos": {
+                "type": "array",
+                "items": { "$ref": "#/backend/entities/ScanSeries/definitions/scanEntry" }
+            },
+            "C3_Escaneos": {
+                "type": "array",
+                "items": { "$ref": "#/backend/entities/ScanSeries/definitions/scanEntry" }
+            }
+        },
+        "definitions": {
+            "scanEntry": {
+                "type": "object",
+                "properties": {
+                    "userId": { "type": "string" },
+                    "userName": { "type": "string" },
+                    "userCompany": { "type": "string" },
+                    "zoneId": { "type": "string" },
+                    "zoneName": { "type": "string" },
+                    "scannedAt": { "type": "string", "format": "date-time" }
+                },
+                "required": ["userId", "zoneId", "scannedAt"]
+            }
+        }
+    }
+  },
+  "auth": {
+    "providers": [
+      "password"
+    ]
+  },
+  "firestore": {
+    "structure": [
+      {
+        "path": "/users/{userId}",
+        "definition": {
+          "entityName": "User",
+          "schema": {
+            "$ref": "#/backend/entities/User"
+          },
+          "description": "Stores user profile information, including their company and role.",
+          "params": [
+            {
+              "name": "userId",
+              "description": "The unique identifier for the user, matching the Firebase Auth UID."
+            }
+          ]
+        }
+      },
+      {
+        "path": "/zones/{zoneId}",
+        "definition": {
+          "entityName": "Zone",
+          "schema": {
+            "$ref": "#/backend/entities/Zone"
+          },
+          "description": "Stores zone data, partitioned by company.",
+          "params": [
+            {
+              "name": "zoneId",
+              "description": "The unique identifier for the zone."
+            }
+          ]
+        }
+      },
+      {
+        "path": "/products/{productId}",
+        "definition": {
+          "entityName": "Product",
+          "schema": { "$ref": "#/backend/entities/Product" },
+          "description": "Stores master product data, shared across all companies.",
+          "params": [
+            {
+              "name": "productId",
+              "description": "The unique identifier for the product (EAN or Serial code)."
+            }
+          ]
+        }
+      },
+      {
+        "path": "/sesiones_ean/{sessionId}",
+        "definition": {
+            "entityName": "SessionEAN",
+            "schema": { "$ref": "#/backend/entities/SessionEAN" },
+            "description": "Stores a batch of aggregated EAN scans from a single user session.",
+             "params": [
+                {
+                  "name": "sessionId",
+                  "description": "The unique identifier for the scan session record."
+                }
+              ]
+        }
+      },
+      {
+        "path": "/scans_serie/{serialNumber}",
+        "definition": {
+            "entityName": "ScanSeries",
+            "schema": { "$ref": "#/backend/entities/ScanSeries" },
+            "description": "Stores all scan events for a unique serial number, grouped by count.",
+            "params": [
+                {
+                  "name": "serialNumber",
+                  "description": "The unique serial number of the product, which is the document ID."
+                }
+            ]
+        }
+      }
+    ],
+    "reasoning": "The new model introduces 'sesiones_ean' to store EAN scan batches as individual documents, preventing conflicts between users. The 'scans_serie' collection uses the serial number as the document ID to atomically update arrays for each count (C1, C2, C3), correctly handling offline conflicts by appending scan data instead of overwriting it. This aligns with the requested server-side logic."
+  }
+}

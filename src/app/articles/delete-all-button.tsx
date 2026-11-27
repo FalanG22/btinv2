@@ -1,8 +1,10 @@
+
 "use client";
 
 import { useTransition } from "react";
 import { deleteAllScans } from "@/lib/actions";
 import { useToast } from "@/hooks/use-toast";
+import { useUser } from "@/auth";
 
 import {
   AlertDialog,
@@ -21,10 +23,15 @@ import { Trash } from "lucide-react";
 export function DeleteAllButton({ disabled }: { disabled: boolean }) {
   const [isPending, startTransition] = useTransition();
   const { toast } = useToast();
+  const { user } = useUser();
 
   const handleDelete = () => {
+    if (!user) {
+        toast({ title: "Error", description: "Debes iniciar sesión para eliminar.", variant: "destructive" });
+        return;
+    }
     startTransition(async () => {
-      const result = await deleteAllScans();
+      const result = await deleteAllScans(user.uid);
       if (result.error) {
         toast({ title: "Error", description: result.error, variant: "destructive" });
       } else {

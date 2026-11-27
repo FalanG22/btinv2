@@ -1,3 +1,4 @@
+
 "use client";
 
 import { useTransition, useState, useMemo } from "react";
@@ -7,6 +8,10 @@ import type { z } from "zod";
 import { addZonesBatch } from "@/lib/actions";
 import { zoneBuilderSchema } from "@/lib/schemas";
 import { useToast } from "@/hooks/use-toast";
+import { useUser, useDoc, useFirestore, useMemoFirebase } from "@/auth";
+import { doc } from "@/auth";
+import type { User as AppUser } from "@/lib/data";
+
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -29,7 +34,6 @@ import { Input } from "@/components/ui/input";
 import { Loader2, PlusCircle, Wand2 } from "lucide-react";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Badge } from "@/components/ui/badge";
-import { Separator } from "@/components/ui/separator";
 
 type ZoneBuilderValues = z.infer<typeof zoneBuilderSchema>;
 
@@ -37,6 +41,12 @@ export function ZoneBuilderDialog() {
   const [open, setOpen] = useState(false);
   const [isPending, startTransition] = useTransition();
   const { toast } = useToast();
+  const { user } = useUser();
+  const firestore = useFirestore();
+
+  // Get user profile to pass the company
+  const userProfileRef = useMemoFirebase(() => (user ? doc(firestore, "users", user.uid) : null), [user, firestore]);
+  const { data: userProfile } = useDoc<AppUser>(userProfileRef);
 
   const form = useForm<ZoneBuilderValues>({
     resolver: zodResolver(zoneBuilderSchema),
@@ -70,8 +80,16 @@ export function ZoneBuilderDialog() {
   }, [watch]);
 
   const onSubmit = (values: ZoneBuilderValues) => {
+    if (!user) {
+        toast({ title: "Error", description: "Debes iniciar sesión para crear zonas.", variant: "destructive" });
+        return;
+    }
+     if (!userProfile?.company) {
+        toast({ title: "Error", description: "No se pudo determinar tu empresa. Tu perfil puede estar incompleto.", variant: "destructive" });
+        return;
+    }
     startTransition(async () => {
-      const result = await addZonesBatch(values);
+      const result = await addZonesBatch(user.uid, userProfile.company, values);
       if (result.error) {
         toast({ title: "Error", description: result.error, variant: "destructive" });
       } else {
@@ -203,7 +221,7 @@ export function ZoneBuilderDialog() {
             </div>
 
             <DialogFooter className="col-span-2 mt-4">
-                <Button type="submit" disabled={isPending || previewZones.length === 0}>
+                <Button type="submit" disabled={isPending || previewZones.length === 0 || !userProfile}>
                 {isPending ? (
                     <Loader2 className="mr-2 h-4 w-4 animate-spin" />
                 ) : (
