@@ -32,6 +32,9 @@ export function makeApi(baseUrl: string, getToken: () => string | null, onUnauth
     sessionReads: p => call(`/api/m/sessions/reads?zoneId=${encodeURIComponent(p.zoneId)}&count=${p.count}&since=${p.since}`),
     sendSeries: async p => (await post('/api/m/scans/series', { zoneId: p.zoneId, countNumber: p.count, items: p.items })).results,
     sendEan: async p => (await post('/api/m/scans/ean', { zoneId: p.zoneId, countNumber: p.count, sessionId: p.sessionId, kind: p.kind, items: p.items })).results,
+    voidScan: async p => { await call('/api/m/scans/void', { method: 'POST', body: JSON.stringify(p) }); },
+    updateQuantity: async p => { await call('/api/m/scans/ean/quantity', { method: 'POST', body: JSON.stringify(p) }); },
+    inventoryCurrent: () => call('/api/m/inventory'),
   };
 }
 

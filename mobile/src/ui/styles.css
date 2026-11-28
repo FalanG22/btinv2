@@ -7,6 +7,7 @@ header button { background: transparent; color: #fff; border: 1px solid #fff6; b
 main { padding: 12px; flex: 1; display: flex; flex-direction: column; gap: 10px; }
 .btn { width: 100%; padding: 16px; font-size: 17px; border: 0; border-radius: 10px; background: #1e3a5f; color: #fff; }
 .btn.secondary { background: #e3e7ee; color: #1e3a5f; }
+.btn.danger { background: #b42318; color: #fff; }
 .btn:disabled { opacity: .5; }
 input, select { width: 100%; padding: 14px; font-size: 17px; border: 1px solid #bbb; border-radius: 8px; background: #fff; }
 .card { background: #fff; border-radius: 10px; padding: 12px; box-shadow: 0 1px 2px #0002; }

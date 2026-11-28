@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { SqliteStore } from '../core/sqliteStore';
 import { makeApi, login, fetchZones, sendHeartbeat, AuthError, type Session } from '../core/httpApi';
-import { flushQueue, syncMaster } from '../core/sync';
+import { checkInventory, flushQueue, syncMaster } from '../core/sync';
 import type { Api, Store } from '../core/types';
 import * as S from '../settings';
 import { Scan } from './Scan';
@@ -48,11 +48,16 @@ export function App() {
       setStatus(s => ({ ...s, busy: true }));
       const a = api();
       let msg: string | null = null;
+      // Antes de enviar: si en la web se cerró el inventario, se limpian las lecturas viejas.
+      try {
+        const inv = await checkInventory(a, store);
+        if (inv.changed) msg = `Empezó un inventario nuevo: se limpiaron las lecturas anteriores${inv.discarded ? ` y ${inv.discarded} pendientes leídas antes del cierre quedaron rechazadas` : ''}.`;
+      } catch (e) { if (e instanceof AuthError) throw e; /* servidor viejo o sin red: se sigue */ }
       if ((await store.countScans('pending')) > 0) {
         const r = await flushQueue(a, store);
         if (r.failed) msg = 'Sin conexión: las lecturas quedan guardadas en el equipo.';
       }
-      if (!msg && (forceMaster || Date.now() - lastMaster.current > 3 * 60_000)) {
+      if (!(msg ?? '').startsWith('Sin conexión') && (forceMaster || Date.now() - lastMaster.current > 3 * 60_000)) {
         await syncMaster(a, store);
         lastMaster.current = Date.now();
         await sendHeartbeat(server, sessionRef.current.token, {
@@ -127,15 +132,17 @@ function Login({ server, onServer, onDone }: { server: string; onServer: (s: str
 }
 
 function Home({ env, status, go, onSync, onLogout }: { env: Env; status: Status; go: (s: Screen) => void; onSync: () => void; onLogout: () => void }) {
+  const offline = !!status.msg?.startsWith('Sin conexión');
   return (
     <>
       <header><h1>Inicio</h1><button onClick={onLogout}>Salir</button></header>
       <main>
         <div className="card">
           <div className="row"><b>{env.session.user.name}</b>
-            <span className={`badge ${status.msg ? 'warn' : 'good'}`}>{status.busy ? 'Sincronizando…' : status.msg ? 'Sin conexión' : 'En línea'}</span></div>
+            <span className={`badge ${offline ? 'warn' : 'good'}`}>{status.busy ? 'Sincronizando…' : offline ? 'Sin conexión' : 'En línea'}</span></div>
           <div className="muted">Maestro: {status.products.toLocaleString('es-AR')} códigos · {status.syncedAt ? new Date(status.syncedAt).toLocaleString('es-AR') : 'sin sincronizar'}</div>
           <div className="muted">Pendientes de envío: <b>{status.pending}</b>{status.rejected > 0 && <> · rechazadas: <b className="err-text">{status.rejected}</b></>}</div>
+          {status.msg && !offline && <div className="muted">{status.msg}</div>}
         </div>
         <button className="btn" onClick={() => go('series')}>Escanear series</button>
         <button className="btn" onClick={() => go('ean')}>Escanear EAN</button>

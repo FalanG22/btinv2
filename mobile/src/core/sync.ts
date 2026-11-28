@@ -119,3 +119,63 @@ export async function syncSessionReads(api: Api, store: Store, zoneId: string, c
     if (!page.more) return added;
   }
 }
+
+// --- Correcciones del operador ---------------------------------------------------------------
+
+/**
+ * Anula una lectura propia. Si ya se envió, primero la borra en el servidor (necesita red).
+ * Si está pendiente, la borra del equipo y avisa igual al servidor por si un envío estaba en camino.
+ */
+export async function voidScan(api: Api, store: Store, scan: Scan): Promise<void> {
+  if (scan.id.startsWith('srv-')) throw new Error('Esa lectura la hizo otra colectora: se anula desde la web.');
+  if (scan.status === 'sent') {
+    await api.voidScan({ kind: scan.kind, clientId: scan.id });
+    await store.deleteScan(scan.id);
+    return;
+  }
+  await store.deleteScan(scan.id);
+  if (scan.status === 'pending') await api.voidScan({ kind: scan.kind, clientId: scan.id }).catch(() => {});
+}
+
+/** Corrige la cantidad de una lectura EAN/MP propia (pendiente o enviada). */
+export async function correctQuantity(api: Api, store: Store, scan: Scan, quantity: number): Promise<void> {
+  if (scan.kind === 'series') throw new Error('Las series no llevan cantidad.');
+  if (scan.status === 'rejected') throw new Error('La lectura fue rechazada: anulala y volvé a leerla.');
+  const q = Math.round(quantity * 1000) / 1000;
+  if (scan.status === 'sent') {
+    await api.updateQuantity({ clientId: scan.id, quantity: q });
+    await store.updateScanQuantity(scan.id, q);
+    return;
+  }
+  await store.updateScanQuantity(scan.id, q);
+  // Por si el envío ya salió con la cantidad vieja (si todavía no llegó, el servidor contesta 404).
+  await api.updateQuantity({ clientId: scan.id, quantity: q }).catch(() => {});
+}
+
+// --- Cambio de inventario ----------------------------------------------------------------------
+
+const META_INV = 'inventory.seq';
+export const OLD_INVENTORY_REASON = 'Leída antes del cierre del inventario';
+
+/**
+ * Si en la web se archivó el inventario, el equipo borra sus lecturas viejas (enviadas y rechazadas)
+ * y lo que leyeron otras colectoras, para que no se tomen como duplicadas en el inventario nuevo.
+ * Las pendientes leídas antes del cierre quedan rechazadas (a la vista del operador) y no se envían.
+ */
+export async function checkInventory(api: Api, store: Store): Promise<{ changed: boolean; discarded: number }> {
+  const cur = await api.inventoryCurrent();
+  const known = await store.getMeta(META_INV);
+  if (known === null || known === '') { await store.setMeta(META_INV, String(cur.seq)); return { changed: false, discarded: 0 }; }
+  if (known === String(cur.seq)) return { changed: false, discarded: 0 };
+  await store.clearScans(['sent', 'rejected']);
+  await store.deleteMetaPrefix('session.reads.');
+  let discarded = 0;
+  if (cur.startedAt) {
+    const start = Date.parse(cur.startedAt);
+    const old = (await store.pendingScans(1_000_000)).filter(s => Date.parse(s.scannedAt) < start);
+    await store.setScanStatus(old.map(s => ({ id: s.id, status: 'rejected' as const, reason: OLD_INVENTORY_REASON })));
+    discarded = old.length;
+  }
+  await store.setMeta(META_INV, String(cur.seq));
+  return { changed: true, discarded };
+}

@@ -6,7 +6,9 @@ export type ScanContext = { zoneId: string; count: number; sessionId: string };
 
 export type ScanOutcome =
   | { ok: true; scan: Scan; product: Product; unverifiedLabel?: boolean }
-  | { ok: false; code: 'vacia' | 'duplicada' | 'no_existe' | 'tipo_incorrecto' | 'etiqueta_no_corresponde'; message: string };
+  | { ok: false; code: 'vacia' | 'duplicada' | 'no_existe' | 'tipo_incorrecto' | 'etiqueta_no_corresponde'; message: string;
+      /** Con code 'no_existe' en series: lo necesario para registrarla igual (buildSerialScan). */
+      serial?: string; lote?: string | null };
 
 const uuid = () => (globalThis.crypto as Crypto).randomUUID();
 
@@ -31,7 +33,7 @@ export async function readSerial(raw: string, ctx: ScanContext, store: Store, ap
     return { ok: false, code: 'duplicada', message: `La serie ${serial} ya fue leída en este conteo.` };
   }
   const product = await findProduct(serial, store, api);
-  if (!product) return { ok: false, code: 'no_existe', message: `La serie ${serial} no existe en el maestro.` };
+  if (!product) return { ok: false, code: 'no_existe', message: `La serie ${serial} no está en el maestro.`, serial, lote: label.kind === 'qr' ? label.lote : null };
   if (product.type !== 'serie') return { ok: false, code: 'tipo_incorrecto', message: `El código ${serial} es un EAN: usá "Escanear EAN".` };
 
   // Control cruzado: el EAN del QR tiene que ser del mismo SKU que la serie.
@@ -50,6 +52,20 @@ export async function readSerial(raw: string, ctx: ScanContext, store: Store, ap
   };
   return { ok: true, scan, product, unverifiedLabel };
 }
+
+/**
+ * Lectura de una serie que no está en el maestro, registrada igual por decisión del operador.
+ * El servidor la guarda como cualquier serie; un administrador la da de alta desde "Series fuera del Maestro".
+ */
+export function buildSerialScan(ctx: ScanContext, serial: string, lote: string | null, now = new Date()): Scan {
+  return {
+    id: uuid(), kind: 'series', zoneId: ctx.zoneId, count: ctx.count, sessionId: ctx.sessionId,
+    code: serial, quantity: 1, lote, scannedAt: now.toISOString(), status: 'pending', reason: null,
+  };
+}
+
+/** Cantidades desde este valor piden una segunda confirmación (un dedo de más: 100 en vez de 10). */
+export const BIG_QUANTITY = 1000;
 
 /** Identifica el producto de una lectura EAN/MP (todavía sin cantidad). */
 export async function identifyEan(raw: string, store: Store, api?: Pick<Api, 'lookup'>): Promise<

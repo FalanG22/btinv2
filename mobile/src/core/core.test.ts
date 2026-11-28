@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { MemoryStore } from './memoryStore';
-import { syncMaster, flushQueue, syncSessionReads } from './sync';
-import { readSerial, identifyEan, buildEanScan, parseQuantity } from './scan';
+import { syncMaster, flushQueue, syncSessionReads, voidScan, correctQuantity, checkInventory, OLD_INVENTORY_REASON } from './sync';
+import { readSerial, identifyEan, buildEanScan, buildSerialScan, parseQuantity } from './scan';
 import type { Api, ChangesResponse, Product } from './types';
 
 const P = (code: string, sku: string, type = 'serie'): Product => ({ code, sku, description: sku, type });
@@ -13,6 +13,9 @@ function fakeApi(over: Partial<Api> = {}): Api {
     sessionReads: async p => ({ items: [], last: p.since, more: false }),
     sendSeries: async p => p.items.map(i => ({ clientId: i.clientId, status: 'ok' as const })),
     sendEan: async p => p.items.map(i => ({ clientId: i.clientId, status: 'ok' as const })),
+    voidScan: async () => {},
+    updateQuantity: async () => {},
+    inventoryCurrent: async () => ({ seq: 0, startedAt: null }),
     ...over,
   };
 }
@@ -196,5 +199,90 @@ describe('sesión compartida', () => {
     expect(await readSerial('100', ctx, store)).toMatchObject({ ok: false, code: 'duplicada' });
     await syncSessionReads(api, store, ctx.zoneId, ctx.count);
     expect(seen).toEqual([0, 8]); // la segunda vuelta pide desde donde quedó
+  });
+});
+
+describe('series fuera del maestro', () => {
+  it('readSerial devuelve la serie para poder registrarla igual', async () => {
+    const store = new MemoryStore();
+    const r = await readSerial('SOGRIB090200E%2610%%00999', ctx, store);
+    expect(r.ok).toBe(false);
+    if (!r.ok) { expect(r.code).toBe('no_existe'); expect(r.serial).toBe('999'); expect(r.lote).toBe('2610'); }
+    const scan = buildSerialScan(ctx, r.ok ? '' : r.serial!, r.ok ? null : r.lote ?? null);
+    await store.addScan(scan);
+    // Registrada: la segunda lectura en el mismo conteo es duplicada.
+    const again = await readSerial('999', ctx, store);
+    expect(again.ok).toBe(false);
+    if (!again.ok) expect(again.code).toBe('duplicada');
+  });
+});
+
+describe('correcciones', () => {
+  const mk = (status: 'pending' | 'sent' | 'rejected', kind: 'ean' | 'series' = 'ean') =>
+    ({ ...buildEanScan('ean', ctx, '779', 10, null), kind, status });
+
+  it('anular una enviada la borra en el servidor y en el equipo', async () => {
+    const store = new MemoryStore(); const calls: any[] = [];
+    const s = mk('sent'); await store.addScan(s);
+    await voidScan(fakeApi({ voidScan: async p => { calls.push(p); } }), store, s);
+    expect(calls).toEqual([{ kind: 'ean', clientId: s.id }]);
+    expect(await store.getScan(s.id)).toBeUndefined();
+  });
+
+  it('anular una enviada sin red falla y la deja como estaba', async () => {
+    const store = new MemoryStore();
+    const s = mk('sent'); await store.addScan(s);
+    await expect(voidScan(fakeApi({ voidScan: async () => { throw new Error('sin red'); } }), store, s)).rejects.toThrow('sin red');
+    expect(await store.getScan(s.id)).toBeDefined();
+  });
+
+  it('anular una pendiente funciona sin red', async () => {
+    const store = new MemoryStore();
+    const s = mk('pending'); await store.addScan(s);
+    await voidScan(fakeApi({ voidScan: async () => { throw new Error('sin red'); } }), store, s);
+    expect(await store.getScan(s.id)).toBeUndefined();
+  });
+
+  it('no deja anular lecturas de otra colectora', async () => {
+    const store = new MemoryStore();
+    await expect(voidScan(fakeApi(), store, { ...mk('sent', 'series'), id: 'srv-12' })).rejects.toThrow('otra colectora');
+  });
+
+  it('corregir cantidad: enviada va al servidor, pendiente solo local', async () => {
+    const store = new MemoryStore(); const calls: any[] = [];
+    const api = fakeApi({ updateQuantity: async p => { calls.push(p); } });
+    const a = mk('sent'), b = mk('pending'); await store.addScan(a); await store.addScan(b);
+    await correctQuantity(api, store, a, 12.5);
+    await correctQuantity(fakeApi({ updateQuantity: async () => { throw new Error('404'); } }), store, b, 3);
+    expect(calls).toEqual([{ clientId: a.id, quantity: 12.5 }]);
+    expect((await store.getScan(a.id))!.quantity).toBe(12.5);
+    expect((await store.getScan(b.id))!.quantity).toBe(3);
+    await expect(correctQuantity(api, store, mk('sent', 'series'), 2)).rejects.toThrow();
+  });
+});
+
+describe('checkInventory', () => {
+  it('la primera vez solo guarda el número', async () => {
+    const store = new MemoryStore();
+    const r = await checkInventory(fakeApi({ inventoryCurrent: async () => ({ seq: 3, startedAt: null }) }), store);
+    expect(r.changed).toBe(false);
+    expect(await store.getMeta('inventory.seq')).toBe('3');
+  });
+
+  it('inventario nuevo: limpia lo viejo y rechaza pendientes leídas antes del cierre', async () => {
+    const store = new MemoryStore();
+    await store.setMeta('inventory.seq', '1');
+    await store.setMeta('session.reads.Z1.1', '40');
+    const sent = { ...buildEanScan('ean', ctx, '1', 1, null, new Date('2026-01-01T10:00:00Z')), status: 'sent' as const };
+    const oldPending = buildEanScan('ean', ctx, '2', 1, null, new Date('2026-01-01T11:00:00Z'));
+    const newPending = buildEanScan('ean', ctx, '3', 1, null, new Date('2026-01-01T13:00:00Z'));
+    for (const s of [sent, oldPending, newPending]) await store.addScan(s);
+    const r = await checkInventory(fakeApi({ inventoryCurrent: async () => ({ seq: 2, startedAt: '2026-01-01T12:00:00.000Z' }) }), store);
+    expect(r).toEqual({ changed: true, discarded: 1 });
+    expect(await store.getScan(sent.id)).toBeUndefined();
+    expect(await store.getScan(oldPending.id)).toMatchObject({ status: 'rejected', reason: OLD_INVENTORY_REASON });
+    expect((await store.getScan(newPending.id))!.status).toBe('pending');
+    expect(await store.getMeta('session.reads.Z1.1')).toBeNull();
+    expect(await store.getMeta('inventory.seq')).toBe('2');
   });
 });

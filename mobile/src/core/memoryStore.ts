@@ -23,6 +23,11 @@ export class MemoryStore implements Store {
     for (const x of u) { const s = this.scans.get(x.id); if (s) { s.status = x.status; s.reason = x.reason; } }
   }
   async countScans(status: ScanStatus) { return [...this.scans.values()].filter(s => s.status === status).length; }
+  async getScan(id: string) { return this.scans.get(id); }
+  async deleteScan(id: string) { this.scans.delete(id); }
+  async updateScanQuantity(id: string, q: number) { const s = this.scans.get(id); if (s) s.quantity = q; }
+  async clearScans(statuses: ScanStatus[]) { for (const [k, s] of this.scans) if (statuses.includes(s.status)) this.scans.delete(k); }
+  async deleteMetaPrefix(prefix: string) { for (const k of [...this.meta.keys()]) if (k.startsWith(prefix)) this.meta.delete(k); }
   async listScans(p: { zoneId: string; count: number; kind: ScanKind; limit: number }) {
     return [...this.scans.values()].filter(s => s.zoneId === p.zoneId && s.count === p.count && s.kind === p.kind)
       .sort((a, b) => b.scannedAt.localeCompare(a.scannedAt)).slice(0, p.limit);

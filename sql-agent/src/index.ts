@@ -9,6 +9,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { registerLocalAuthRoutes } from './local-auth';
 import { registerPagedRoutes } from './paged';
 import { registerMobileRoutes } from './mobile';
+import { registerInventoryRoutes } from './inventory';
 import http from 'http'; // Importar el módulo http
 import crypto from 'crypto';
 import { RowDataPacket } from 'mysql2';
@@ -69,6 +70,7 @@ app.get('/api/health', async (req, res) => {
 registerLocalAuthRoutes(app);
 registerPagedRoutes(app);
 registerMobileRoutes(app);
+registerInventoryRoutes(app);
 
 app.get('/api/users', async (req, res) => {
     const { company } = req.query;
@@ -477,47 +479,33 @@ app.post('/api/scans/ean-batch', async (req, res) => {
 
 app.post('/api/scans/series-batch', async (req, res) => {
     const { userId, serials, zoneId, countNumber } = req.body;
+    if (!userId || !zoneId || !Array.isArray(serials)) return res.status(400).json({ message: 'userId, zoneId y serials son requeridos.' });
     const pool = getPool();
 
     try {
-        // Get the company of the user trying to scan
         const [userRows] = await pool.query<RowDataPacket[]>('SELECT company FROM users WHERE id = ?', [userId]);
         if (userRows.length === 0) {
             return res.status(404).json({ message: 'Usuario no encontrado.' });
         }
         const currentUserCompany = userRows[0].company;
+        const unique = [...new Set(serials.map((s: any) => String(s ?? '').trim()).filter(Boolean))] as string[];
+        if (unique.length === 0) return res.status(201).json({ message: 'No había series para guardar.' });
 
-        const valuesToInsert = [];
-        for (const serial of serials) {
-            // Check if the serial has been scanned before by ANYONE
-            const [existingScans] = await pool.query<RowDataPacket[]>(`
-                SELECT u.company 
-                FROM scans_series ss
-                JOIN users u ON ss.userId = u.id
-                WHERE ss.serial = ?
-            `, [serial]);
-
-            if (existingScans.length > 0) {
-                // It has been scanned. Check if the company is the same.
-                const ownerCompany = existingScans[0].company;
-                if (ownerCompany !== currentUserCompany) {
-                    // Conflict: another company owns this serial
-                    return res.status(409).json({ message: `La serie "${serial}" ya fue escaneada por otra empresa (${ownerCompany}).` });
-                }
-            }
-             // It's a new serial, or a rescan by the same company (e.g., in a different count).
-            // We also need to check for duplicates in the same count number.
-            const [duplicateInCount] = await pool.query<RowDataPacket[]>('SELECT id FROM scans_series WHERE serial = ? AND countNumber = ?', [serial, countNumber]);
-            if (duplicateInCount.length === 0) {
-                valuesToInsert.push([serial, zoneId, userId, countNumber]);
-            }
+        // 2 consultas por lote (antes eran 2 por serie).
+        const [owners] = await pool.query<RowDataPacket[]>(
+            'SELECT DISTINCT ss.serial, u.company FROM scans_series ss JOIN users u ON ss.userId = u.id WHERE ss.serial IN (?)', [unique]);
+        const foreign = owners.find(o => o.company !== currentUserCompany);
+        if (foreign) {
+            return res.status(409).json({ message: `La serie "${foreign.serial}" ya fue escaneada por otra empresa (${foreign.company}).` });
         }
-        
+        const [dups] = await pool.query<RowDataPacket[]>('SELECT serial FROM scans_series WHERE countNumber = ? AND serial IN (?)', [countNumber, unique]);
+        const inCount = new Set(dups.map(d => d.serial));
+        const valuesToInsert = unique.filter(s => !inCount.has(s)).map(s => [s, zoneId, userId, countNumber]);
+
         if (valuesToInsert.length > 0) {
-            const sql = 'INSERT INTO scans_series (serial, zoneId, userId, countNumber) VALUES ?';
-            await pool.query(sql, [valuesToInsert]);
+            await pool.query('INSERT IGNORE INTO scans_series (serial, zoneId, userId, countNumber) VALUES ?', [valuesToInsert]);
         }
-        
+
         res.status(201).json({ message: 'Lote de series guardado con éxito. Se omitieron duplicados en el mismo conteo.' });
 
     } catch (e: any) {
