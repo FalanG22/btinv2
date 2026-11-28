@@ -34,6 +34,8 @@ export type ChangesResponse = {
 export interface Api {
   changes(p: { cursor?: string | null; deletedSince?: number; limit?: number }): Promise<ChangesResponse>;
   lookup(code: string): Promise<Product | null>;
+  /** Series leídas por cualquier equipo en esa zona y conteo, desde un id (para detectar duplicados entre colectoras). */
+  sessionReads(p: { zoneId: string; count: number; since: number }): Promise<{ items: { id: number; serial: string }[]; last: number; more: boolean }>;
   sendSeries(p: { zoneId: string; count: number; items: { clientId: string; serial: string; lote: string | null }[] }): Promise<{ clientId: string; status: ItemStatus }[]>;
   sendEan(p: { zoneId: string; count: number; sessionId: string; kind: 'ean' | 'mp'; items: { clientId: string; ean: string; quantity: number; lote: string | null }[] }): Promise<{ clientId: string; status: ItemStatus }[]>;
 }

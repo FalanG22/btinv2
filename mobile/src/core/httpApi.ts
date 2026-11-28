@@ -29,6 +29,7 @@ export function makeApi(baseUrl: string, getToken: () => string | null, onUnauth
       return call<ChangesResponse>(`/api/m/master/changes?${q}`);
     },
     lookup: async code => (await call<{ product: Product | null }>(`/api/m/master/lookup?code=${encodeURIComponent(code)}`)).product,
+    sessionReads: p => call(`/api/m/sessions/reads?zoneId=${encodeURIComponent(p.zoneId)}&count=${p.count}&since=${p.since}`),
     sendSeries: async p => (await post('/api/m/scans/series', { zoneId: p.zoneId, countNumber: p.count, items: p.items })).results,
     sendEan: async p => (await post('/api/m/scans/ean', { zoneId: p.zoneId, countNumber: p.count, sessionId: p.sessionId, kind: p.kind, items: p.items })).results,
   };

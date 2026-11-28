@@ -208,4 +208,42 @@ export function registerMobileRoutes(app: express.Express) {
             res.status(500).json({ message: e.message });
         }
     });
+
+    // Lecturas de series de una zona y conteo desde un id (para ver lo que leyeron otros equipos).
+    app.get('/api/m/sessions/reads', async (req, res) => {
+        const zoneId = asStr(req.query.zoneId), count = Math.trunc(Number(req.query.count)), since = Math.max(Math.trunc(Number(req.query.since)) || 0, 0);
+        if (!zoneId || !Number.isInteger(count)) return res.status(400).json({ message: 'zoneId y count son requeridos.' });
+        try {
+            const [rows]: any = await getPool().query(
+                'SELECT id, serial FROM scans_series WHERE zoneId = ? AND countNumber = ? AND id > ? ORDER BY id LIMIT 5000', [zoneId, count, since]);
+            res.json({ items: rows.map((r: any) => ({ id: Number(r.id), serial: r.serial })), last: rows.length ? Number(rows[rows.length - 1].id) : since, more: rows.length === 5000 });
+        } catch (e: any) {
+            res.status(500).json({ message: `Error al leer la sesión: ${e.message}` });
+        }
+    });
+
+    // Administración de equipos (la usa la pantalla web "Colectoras").
+    app.get('/api/m/devices', async (req, res) => {
+        const company = asStr(req.query.company);
+        try {
+            const [rows]: any = await getPool().query(
+                `SELECT d.id, d.name, d.app_version AS appVersion, d.master_generation AS masterGeneration, d.pending_scans AS pendingScans,
+                        d.revoked, d.created_at AS createdAt, d.last_seen AS lastSeen, u.name AS userName
+                 FROM devices d LEFT JOIN users u ON u.id = d.user_id
+                 WHERE (? = '' OR u.company = ?) ORDER BY d.last_seen DESC`, [company, company]);
+            res.json(rows.map((r: any) => ({ ...r, revoked: !!r.revoked })));
+        } catch (e: any) {
+            res.status(500).json({ message: `Error al listar equipos: ${e.message}` });
+        }
+    });
+
+    app.post('/api/m/devices/:id/revoke', async (req, res) => {
+        try {
+            const [r]: any = await getPool().query('UPDATE devices SET revoked = ? WHERE id = ?', [req.body?.revoked === false ? 0 : 1, req.params.id]);
+            if (!r.affectedRows) return res.status(404).json({ message: 'Equipo no encontrado.' });
+            res.json({ ok: true });
+        } catch (e: any) {
+            res.status(500).json({ message: e.message });
+        }
+    });
 }

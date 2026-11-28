@@ -3,6 +3,7 @@ import type { Env } from './App';
 import type { Scan as ScanRow, ScanKind } from '../core/types';
 import { readSerial, identifyEan, buildEanScan, parseQuantity, type ScanContext } from '../core/scan';
 import { startHardwareScanner, scanWithCamera, softTrigger, feedback } from '../scanner';
+import { syncSessionReads } from '../core/sync';
 import * as S from '../settings';
 
 const TITLE: Record<ScanKind, string> = { series: 'Escanear series', ean: 'Escanear EAN', mp: 'Escanear MP' };
@@ -52,6 +53,15 @@ function Reader({ env, kind, ctx, zoneName, onBack, onChange }: { env: Env; kind
 
   const reload = useCallback(async () => setRows(await env.store.listScans({ zoneId: ctx.zoneId, count: ctx.count, kind, limit: 30 })), [env.store, ctx, kind]);
   useEffect(() => { reload(); }, [reload]);
+  // Series: ver lo que leyeron otras colectoras en esta zona y conteo (cada 10 s, si hay red).
+  useEffect(() => {
+    if (kind !== 'series') return;
+    let alive = true;
+    const tick = () => syncSessionReads(env.api, env.store, ctx.zoneId, ctx.count).then(n => { if (alive && n > 0) reload(); }).catch(() => {});
+    tick();
+    const t = setInterval(tick, 10_000);
+    return () => { alive = false; clearInterval(t); };
+  }, [kind, env, ctx, reload]);
 
   const handle = useCallback(async (raw: string) => {
     if (pendingRef.current) return; // hay una cantidad por confirmar

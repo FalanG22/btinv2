@@ -9,3 +9,4 @@ android/app/src/main/assets/capacitor.*.json
 android/capacitor-cordova-android-plugins
 *.keystore
 *.jks
+android/keystore.properties

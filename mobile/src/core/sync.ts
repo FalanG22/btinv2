@@ -95,3 +95,27 @@ export async function flushQueue(api: Api, store: Store, batchSize = 500): Promi
     if (progressed === 0) return out; // el servidor no contestó por ninguna: se evita un bucle infinito
   }
 }
+
+/**
+ * Sesión compartida: trae las series que otros equipos leyeron en la misma zona y conteo, y las guarda
+ * como "enviadas" para que esta colectora las detecte como duplicadas sin esperar al servidor.
+ */
+export async function syncSessionReads(api: Api, store: Store, zoneId: string, count: number): Promise<number> {
+  const key = `session.reads.${zoneId}.${count}`;
+  let since = Number((await store.getMeta(key)) ?? 0);
+  let added = 0;
+  for (;;) {
+    const page = await api.sessionReads({ zoneId, count, since });
+    for (const it of page.items) {
+      if (await store.hasScan('series', zoneId, count, it.serial)) continue; // ya la tengo (por ejemplo, la leí yo)
+      await store.addScan({
+        id: `srv-${it.id}`, kind: 'series', zoneId, count, sessionId: '', code: it.serial, quantity: 1,
+        lote: null, scannedAt: new Date(0).toISOString(), status: 'sent', reason: null,
+      });
+      added++;
+    }
+    since = page.last;
+    await store.setMeta(key, String(since));
+    if (!page.more) return added;
+  }
+}

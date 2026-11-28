@@ -47,6 +47,7 @@ export const navItems: NavItem[] = [
   { href: "/admin/inventory", icon: Archive, label: "Gestión de Inventario", roles: ["admin"], isAdmin: true },
   { href: "/admin/print-zpl", icon: Printer, label: "Impresión ZPL", roles: ["admin", "Etiquetas"], isAdmin: true },
   
+  { href: "/devices", icon: Monitor, label: "Colectoras", roles: ["admin"], isAdmin: true },
   { href: "/company-sessions", icon: Monitor, label: "Sesiones Empresa", roles: ["admin"] },
   { href: "/articles-ean", icon: FileText, label: "Maestro EAN", roles: ["admin"], isMaster: true },
   { href: "/articles-series", icon: FileKey, label: "Maestro Series", roles: ["admin"], isMaster: true },

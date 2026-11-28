@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { MemoryStore } from './memoryStore';
-import { syncMaster, flushQueue } from './sync';
+import { syncMaster, flushQueue, syncSessionReads } from './sync';
 import { readSerial, identifyEan, buildEanScan, parseQuantity } from './scan';
 import type { Api, ChangesResponse, Product } from './types';
 
@@ -10,6 +10,7 @@ function fakeApi(over: Partial<Api> = {}): Api {
   return {
     changes: async () => ({ generation: 1, items: [], cursor: null, more: false, deleted: [], deletedSeq: 0 }),
     lookup: async () => null,
+    sessionReads: async p => ({ items: [], last: p.since, more: false }),
     sendSeries: async p => p.items.map(i => ({ clientId: i.clientId, status: 'ok' as const })),
     sendEan: async p => p.items.map(i => ({ clientId: i.clientId, status: 'ok' as const })),
     ...over,
@@ -177,5 +178,23 @@ describe('flushQueue', () => {
     const r = await flushQueue(api, store);
     expect(r.sent).toBe(0);
     expect(await store.countScans('pending')).toBe(1);
+  });
+});
+
+describe('sesión compartida', () => {
+  it('trae lo que leyeron otros equipos y detecta el duplicado', async () => {
+    const store = new MemoryStore();
+    await store.upsertProducts([P('100', 'S'), P('200', 'S')]);
+    const seen: number[] = [];
+    const api = fakeApi({
+      sessionReads: async p => { seen.push(p.since); return p.since === 0 ? { items: [{ id: 7, serial: '100' }, { id: 8, serial: '200' }], last: 8, more: false } : { items: [], last: p.since, more: false }; },
+    });
+    // la 200 la leí yo antes: no se duplica
+    const mine = await readSerial('200', ctx, store);
+    if (mine.ok) await store.addScan(mine.scan);
+    expect(await syncSessionReads(api, store, ctx.zoneId, ctx.count)).toBe(1);
+    expect(await readSerial('100', ctx, store)).toMatchObject({ ok: false, code: 'duplicada' });
+    await syncSessionReads(api, store, ctx.zoneId, ctx.count);
+    expect(seen).toEqual([0, 8]); // la segunda vuelta pide desde donde quedó
   });
 });

@@ -585,3 +585,19 @@ export async function getSessionDetails(params: { type: "ean" | "serie"; session
         return { data: [] as any[], error: e.message as string };
     }
 }
+
+
+// --- Colectoras (APK) ---
+export async function getDevices(company: string): Promise<{ data: any[]; error: string | null }> {
+    try {
+        return { data: await fetchFromAgent(`/api/m/devices?company=${encodeURIComponent(company)}`), error: null };
+    } catch (e: any) { return { data: [], error: e.message }; }
+}
+
+export async function setDeviceRevoked(deviceId: string, revoked: boolean) {
+    try {
+        await fetchFromAgent(`/api/m/devices/${encodeURIComponent(deviceId)}/revoke`, { method: "POST", body: JSON.stringify({ revoked }) });
+        revalidatePath("/devices");
+        return { success: revoked ? "Equipo dado de baja." : "Equipo habilitado." };
+    } catch (e: any) { return { error: e.message }; }
+}
