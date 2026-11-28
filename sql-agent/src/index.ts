@@ -746,6 +746,29 @@ app.get('/api/reports/counts-report/series', async (req, res) => {
     }
 });
 
+// --- Conteo final de series: uno por serie, no uno por zona ---
+// Una serie vale 1 en la zona donde quedó confirmada: la del C3 si se hizo, o la de C1 cuando C1 y C2
+// la encontraron en la misma zona. Si C1 y C2 la vieron en zonas distintas, queda pendiente de C3
+// (la misma regla que el Informe Auditoría de Series). Antes se calculaba zona por zona y una serie con
+// C1 = C2 en una zona y C3 en otra sumaba 2.
+async function seriesFinalZones(company: string, zoneId?: string | null): Promise<Map<string, string>> {
+    const sql = `
+        SELECT ss.serial,
+               MAX(CASE WHEN ss.countNumber = 3 THEN ss.zoneId END) AS z3,
+               MAX(CASE WHEN ss.countNumber = 1 THEN ss.zoneId END) AS z1,
+               MAX(CASE WHEN ss.countNumber = 2 THEN ss.zoneId END) AS z2
+        FROM scans_series ss JOIN users u ON u.id = ss.userId
+        WHERE u.company = ?${zoneId ? ' AND ss.serial IN (SELECT serial FROM scans_series WHERE zoneId = ?)' : ''}
+        GROUP BY ss.serial`;
+    const [rows]: any = await getPool().query(sql, zoneId ? [company, zoneId] : [company]);
+    const out = new Map<string, string>();
+    for (const r of rows) {
+        const z = r.z3 ?? (r.z1 && r.z1 === r.z2 ? r.z1 : null);
+        if (z) out.set(r.serial, z);
+    }
+    return out;
+}
+
 app.get('/api/reports/sku-summary/all', async (req, res) => {
     const { company } = req.query;
     if (!company) {
@@ -777,6 +800,7 @@ app.get('/api/reports/sku-summary/all', async (req, res) => {
         `;
 
         const [rows]: any[] = await pool.query(sql, [company]);
+        const finalZones = await seriesFinalZones(String(company));
         
         const summary = rows.reduce((acc: any, row: any) => {
             const key = `${row.sku}-${row.type}`;
@@ -800,8 +824,7 @@ app.get('/api/reports/sku-summary/all', async (req, res) => {
             // --- LOGICA DE AUDITORIA ITEM POR ITEM ---
             let itemFinal = 0;
             if (row.type === 'serie') {
-                if (c3 > 0) itemFinal = 1;
-                else if (c1 > 0 && c2 > 0) itemFinal = 1;
+                itemFinal = finalZones.get(row.code) === row.zoneId ? 1 : 0;
             } else {
                 if (c3 > 0) itemFinal = c3;
                 else if (c1 > 0 && c1 === c2) itemFinal = c1;
@@ -863,6 +886,7 @@ app.get('/api/reports/sku-summary/by-zone', async (req, res) => {
         `;
         
         const [rows]: any[] = await pool.query(sql, params);
+        const finalZones = await seriesFinalZones(String(company), zoneId && zoneId !== 'all' ? String(zoneId) : null);
         
         const summary = rows.reduce((acc: any, row: any) => {
             const key = `${row.sku}-${row.type}`;
@@ -887,8 +911,7 @@ app.get('/api/reports/sku-summary/by-zone', async (req, res) => {
             // --- LOGICA DE AUDITORIA ITEM POR ITEM ---
             let itemFinal = 0;
             if (row.type === 'serie') {
-                if (c3 > 0) itemFinal = 1;
-                else if (c1 > 0 && c2 > 0) itemFinal = 1;
+                itemFinal = finalZones.get(row.code) === row.zoneId ? 1 : 0;
             } else {
                 if (c3 > 0) itemFinal = c3;
                 else if (c1 > 0 && c1 === c2) itemFinal = c1;
