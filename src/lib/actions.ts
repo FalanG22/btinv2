@@ -585,3 +585,86 @@ export async function getSessionDetails(params: { type: "ean" | "serie"; session
         return { data: [] as any[], error: e.message as string };
     }
 }
+
+
+// --- Colectoras (APK) ---
+export async function getDevices(company: string): Promise<{ data: any[]; error: string | null }> {
+    try {
+        return { data: await fetchFromAgent(`/api/m/devices?company=${encodeURIComponent(company)}`), error: null };
+    } catch (e: any) { return { data: [], error: e.message }; }
+}
+
+export async function setDeviceRevoked(deviceId: string, revoked: boolean) {
+    try {
+        await fetchFromAgent(`/api/m/devices/${encodeURIComponent(deviceId)}/revoke`, { method: "POST", body: JSON.stringify({ revoked }) });
+        revalidatePath("/devices");
+        return { success: revoked ? "Equipo dado de baja." : "Equipo habilitado." };
+    } catch (e: any) { return { error: e.message }; }
+}
+
+// --- Gestión del inventario: series fuera del maestro, stock teórico y avance ---
+
+export type UnknownSerial = {
+    serial: string; reads: number; counts: string; zones: string | null; users: string | null; firstAt: string;
+    suggestedSku: string | null; suggestedDescription: string | null;
+};
+
+export async function getUnknownSeries(company: string): Promise<{ data: UnknownSerial[]; error: string | null }> {
+    try { return { data: await fetchFromAgent(`/api/inventory/unknown-series?company=${encodeURIComponent(company)}`), error: null }; }
+    catch (e: any) { return { data: [], error: e.message }; }
+}
+
+export async function getUnknownSeriesCount(company: string): Promise<number> {
+    try { return (await fetchFromAgent(`/api/inventory/unknown-series/count?company=${encodeURIComponent(company)}`)).count ?? 0; }
+    catch { return 0; }
+}
+
+/** Da de alta las series en el maestro (tipo serie). Descripción vacía = la de otro artículo del mismo SKU. */
+export async function resolveUnknownSeries(items: { serial: string; sku: string; description?: string }[]) {
+    try {
+        const r = await fetchFromAgent('/api/inventory/unknown-series/resolve', { method: 'POST', body: JSON.stringify({ items }) });
+        // El maestro cambió: se invalida la caché de productos.
+        for (const key of agentCache.keys()) if (cacheGroup(key) === '/api/products') agentCache.delete(key);
+        revalidatePath('/series-sin-maestro');
+        return { success: r.message as string };
+    } catch (e: any) { return { error: e.message as string }; }
+}
+
+export type StockSummary = { total: number; skus: number; importedAt: string | null; ok: number; faltante: number; sobrante: number; sku_distinto: number };
+
+export async function getStockSummary(company: string): Promise<{ data: StockSummary | null; error: string | null }> {
+    try { return { data: await fetchFromAgent(`/api/stock/summary?company=${encodeURIComponent(company)}`), error: null }; }
+    catch (e: any) { return { data: null, error: e.message }; }
+}
+
+/** Una tanda del Excel. replace = true en la primera tanda borra el stock teórico anterior. */
+export async function importStockBatch(company: string, userId: string, rows: { serial: string; sku: string }[], replace: boolean) {
+    try {
+        const r = await fetchFromAgent('/api/stock/import', { method: 'POST', body: JSON.stringify({ company, userId, rows, replace }) });
+        return { imported: r.imported as number, invalid: r.invalid as number, duplicated: r.duplicated as number };
+    } catch (e: any) { return { error: e.message as string }; }
+}
+
+export async function clearStock(company: string) {
+    try { return { success: (await fetchFromAgent(`/api/stock?company=${encodeURIComponent(company)}`, { method: 'DELETE' })).message as string }; }
+    catch (e: any) { return { error: e.message as string }; }
+}
+
+/** Diferencias por serie. filter: diferencias | ok | faltante | sobrante | sku_distinto. pageSize = 0 trae todo. */
+export async function getStockDiffPage(company: string, { page = 1, pageSize = 15, search, filter }: PageQuery = {}) {
+    return fetchPaged<any>('/api/stock/diff', { company, page, pageSize, search, status: filter === 'all' ? undefined : filter });
+}
+
+export async function getStockDiffBySku(company: string): Promise<{ data: any[]; error: string | null }> {
+    try { return { data: await fetchFromAgent(`/api/stock/diff-by-sku?company=${encodeURIComponent(company)}`), error: null }; }
+    catch (e: any) { return { data: [], error: e.message }; }
+}
+
+export async function getStockAdjustments(company: string): Promise<any[]> {
+    return fetchFromAgent(`/api/stock/adjustments?company=${encodeURIComponent(company)}`);
+}
+
+export async function getInventoryProgress(company: string): Promise<{ data: any | null; error: string | null }> {
+    try { return { data: await fetchFromAgent(`/api/reports/progress?company=${encodeURIComponent(company)}`), error: null }; }
+    catch (e: any) { return { data: null, error: e.message }; }
+}

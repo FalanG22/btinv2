@@ -175,7 +175,7 @@ export function ArchiveInventoryClient() {
         return;
     }
 
-    const { eanScans, seriesScans } = result.data;
+    const { eanScans, seriesScans, stock } = result.data;
     
     const workbook = XLSX.utils.book_new();
     
@@ -197,6 +197,11 @@ export function ArchiveInventoryClient() {
         XLSX.utils.book_append_sheet(workbook, seriesSheet, 'Escaneos Series');
     }
     
+    if (stock?.length > 0) {
+        const stockSheet = XLSX.utils.json_to_sheet(stock.map((r: any) => ({ Serie: r.serial, SKU: r.sku })));
+        XLSX.utils.book_append_sheet(workbook, stockSheet, 'Stock teórico');
+    }
+
     if (workbook.SheetNames.length > 0) {
       XLSX.writeFile(workbook, `Inventario_${archive.name.replace(/ /g, '_')}.xlsx`);
       toast({ title: 'Exportación Exitosa', description: `Se ha descargado el archivo para ${archive.name}.` });
@@ -239,8 +244,9 @@ export function ArchiveInventoryClient() {
                 <CardTitle>Archivar y Limpiar Inventario</CardTitle>
                 <CardDescription>
                   Esta acción guardará una copia de todos los escaneos actuales
-                  y luego los eliminará, dejando el sistema listo para un nuevo
-                  ciclo de inventario.
+                  y del stock teórico, y luego los eliminará, dejando el sistema
+                  listo para un nuevo ciclo de inventario. Las colectoras limpian
+                  sus lecturas viejas al sincronizar.
                 </CardDescription>
               </CardHeader>
               <CardContent>

@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">BT Inventario</string>
+    <string name="title_activity_main">BT Inventario</string>
+    <string name="package_name">ar.com.bedtime.btscinv</string>
+    <string name="custom_url_scheme">ar.com.bedtime.btscinv</string>
+</resources>

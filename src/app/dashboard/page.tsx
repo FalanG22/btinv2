@@ -16,7 +16,8 @@ import {
 } from "@/components/ui/chart";
 import { Bar, BarChart, CartesianGrid, XAxis, YAxis, Legend } from "recharts";
 import PageHeader from "@/components/page-header";
-import { ScanLine, MapPin, Box, ScanSearch, FileKey, Printer } from "lucide-react";
+import { UnknownSeriesBanner } from "@/components/unknown-series-banner";
+import { ScanLine, MapPin, Box, ScanSearch, FileKey, Printer, Download } from "lucide-react";
 import { useState, useEffect } from "react";
 import { RefreshProductsButton } from "./refresh-products-button";
 import { useUser, useDoc, useMemoFirebase, useFirestore } from "@/auth";
@@ -136,8 +137,13 @@ export default function DashboardPage() {
       >
         <div className="flex items-center gap-2">
             <RefreshProductsButton />
+            <Button asChild variant="outline" size="icon" className="h-auto w-11 self-stretch" title="Descargar APK de la colectora" aria-label="Descargar APK de la colectora">
+              <a href="/api/apk" download><Download className="h-5 w-5" /></a>
+            </Button>
         </div>
       </PageHeader>
+
+      {userProfile?.role === 'admin' && <UnknownSeriesBanner company={userProfile.company} />}
 
       {isMobile && (
         <Card>

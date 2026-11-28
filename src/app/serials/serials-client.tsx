@@ -9,6 +9,7 @@ import { addSerialsBatch } from "@/lib/actions";
 import type { Zone, Product } from "@/lib/data";
 import { scanSchema } from "@/lib/schemas";
 import { useToast } from "@/hooks/use-toast";
+import { ToastAction } from "@/components/ui/toast";
 import { getProductByCode } from "@/lib/idb";
 import * as XLSX from "xlsx";
 import { useUser } from "@/auth";
@@ -346,6 +347,17 @@ export default function SerialsClient({ zones, resumeZoneId, resumeCount }: Seri
     if (selectedCount !== null) form.setValue("countNumber", selectedCount);
   }, [selectedZone, selectedCount, form]);
 
+  const stageSerial = (serial: string) => {
+      setStagedSerials(prev => {
+          if (prev.some(s => s.serial === serial)) return prev;
+          const updated = [{ serial, scannedAt: new Date().toISOString() }, ...prev];
+          const key = getStorageKey();
+          if (key) localStorage.setItem(key, JSON.stringify(updated));
+          return updated;
+      });
+      setLastAddedSerial(serial);
+  };
+
   const onSubmit = (values: z.infer<typeof scanSchema>) => {
     // Remove leading zeros from the serial number.
     const serial = values.ean.replace(/^0+/, "");
@@ -367,10 +379,14 @@ export default function SerialsClient({ zones, resumeZoneId, resumeCount }: Seri
       const { product } = await validateCodeFromIndexedDB(serial);
       if (!product) {
         playErrorSound();
+        // Lo que está físicamente se cuenta igual: se puede registrar y un administrador la da de
+        // alta después desde "Series fuera del Maestro".
         toast({
-          title: "Código no Encontrado",
-          description: `La serie "${serial}" no existe en el maestro de artículos. Intente actualizar el maestro.`,
+          title: "Serie fuera del maestro",
+          description: `La serie "${serial}" no está en el maestro. Si está físicamente, registrala igual y queda para dar de alta.`,
           variant: "destructive",
+          duration: 15000,
+          action: <ToastAction altText="Registrar igual" onClick={() => stageSerial(serial)}>Registrar igual</ToastAction>,
         });
         form.reset({ ean: "", zoneId: selectedZone?.id, countNumber: selectedCount ?? undefined });
         return;
@@ -388,15 +404,7 @@ export default function SerialsClient({ zones, resumeZoneId, resumeCount }: Seri
       }
 
       // 3. If valid, add to staged serials
-      const newSerial = { serial, scannedAt: new Date().toISOString() };
-      const updatedSerials = [newSerial, ...stagedSerials];
-      setStagedSerials(updatedSerials);
-      setLastAddedSerial(serial);
-      
-      const key = getStorageKey();
-      if (key) {
-          localStorage.setItem(key, JSON.stringify(updatedSerials));
-      }
+      stageSerial(serial);
 
       form.reset({ ean: "", zoneId: selectedZone?.id, countNumber: selectedCount ?? undefined });
     });

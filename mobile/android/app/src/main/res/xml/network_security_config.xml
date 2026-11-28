@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- HTTP en claro SOLO hacia el servidor interno. Todo lo demás exige HTTPS.
+     Si el servidor cambia de IP (o pasa a HTTPS con nginx), se actualiza acá y se publica una versión nueva. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">192.168.171.185</domain>
+    </domain-config>
+</network-security-config>

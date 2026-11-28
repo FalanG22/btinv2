@@ -1,0 +1,23 @@
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+body { margin: 0; font-family: system-ui, sans-serif; background: #f4f5f7; color: #111; }
+.app { max-width: 480px; margin: 0 auto; min-height: 100vh; display: flex; flex-direction: column; }
+header { background: #1e3a5f; color: #fff; padding: 10px 14px; display: flex; align-items: center; gap: 10px; }
+header h1 { font-size: 17px; margin: 0; flex: 1; }
+header button { background: transparent; color: #fff; border: 1px solid #fff6; border-radius: 6px; padding: 6px 10px; }
+main { padding: 12px; flex: 1; display: flex; flex-direction: column; gap: 10px; }
+.btn { width: 100%; padding: 16px; font-size: 17px; border: 0; border-radius: 10px; background: #1e3a5f; color: #fff; }
+.btn.secondary { background: #e3e7ee; color: #1e3a5f; }
+.btn.danger { background: #b42318; color: #fff; }
+.btn:disabled { opacity: .5; }
+input, select { width: 100%; padding: 14px; font-size: 17px; border: 1px solid #bbb; border-radius: 8px; background: #fff; }
+.card { background: #fff; border-radius: 10px; padding: 12px; box-shadow: 0 1px 2px #0002; }
+.row { display: flex; gap: 8px; align-items: center; justify-content: space-between; }
+.badge { font-size: 12px; padding: 2px 8px; border-radius: 99px; background: #e3e7ee; }
+.badge.warn { background: #ffe2b8; } .badge.bad { background: #ffc9c9; } .badge.good { background: #c8f0cf; }
+.result { border-radius: 12px; padding: 16px; font-size: 20px; font-weight: 600; text-align: center; min-height: 92px; display: flex; flex-direction: column; justify-content: center; }
+.result small { font-weight: 400; font-size: 14px; }
+.result.ok { background: #c8f0cf; } .result.err { background: #ffc9c9; } .result.idle { background: #e3e7ee; color: #555; }
+ul.list { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 6px; }
+ul.list li { background: #fff; border-radius: 8px; padding: 8px 10px; display: flex; justify-content: space-between; gap: 8px; font-size: 15px; }
+.muted { color: #667; font-size: 13px; }
+.err-text { color: #b00020; }
