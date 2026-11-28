@@ -19,7 +19,8 @@ Plan completo: ver el documento "Plan: APK de escaneo para colectoras (Capacitor
    `npx ts-node --transpile-only scripts/migrate-mobile.ts` (simulacro, no cambia nada) y luego con `--apply`.
 2. **Agente y app web**: desplegar como siempre (`deploy/deploy-wms.ps1`). En `.env.local` de la app se puede definir
    `MOBILE_AUTH_SECRET` (mínimo 32 caracteres); si no está, se usa `AUTH_SECRET`.
-3. **APK**: en una PC con Android Studio (SDK 35) y Node 20+:
+3. **APK**: en una PC con Android Studio (SDK 35), **JDK 21** (Capacitor 7; el JDK 17 falla con "invalid source release: 21", sirve el que trae Android Studio en `jbr`) y Node 20+. Para un APK de prueba sin firmar: `cd mobile\android; .\gradlew.bat assembleDebug` (sale en `app\build\outputs\apk\debug\app-debug.apk`). Si Gradle dice "Unable to establish loopback connection", definir `JAVA_TOOL_OPTIONS=-Djdk.net.unixdomain.tmpdir=<carpeta propia>`.
+   Pasos con Android Studio:
    ```
    cd mobile
    npm install
