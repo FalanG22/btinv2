@@ -9,6 +9,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { registerLocalAuthRoutes } from './local-auth';
 import { registerPagedRoutes } from './paged';
 import { registerMobileRoutes } from './mobile';
+import { registerInventoryRoutes } from './inventory';
 import http from 'http'; // Importar el módulo http
 import crypto from 'crypto';
 import { RowDataPacket } from 'mysql2';
@@ -69,6 +70,7 @@ app.get('/api/health', async (req, res) => {
 registerLocalAuthRoutes(app);
 registerPagedRoutes(app);
 registerMobileRoutes(app);
+registerInventoryRoutes(app);
 
 app.get('/api/users', async (req, res) => {
     const { company } = req.query;
@@ -477,47 +479,33 @@ app.post('/api/scans/ean-batch', async (req, res) => {
 
 app.post('/api/scans/series-batch', async (req, res) => {
     const { userId, serials, zoneId, countNumber } = req.body;
+    if (!userId || !zoneId || !Array.isArray(serials)) return res.status(400).json({ message: 'userId, zoneId y serials son requeridos.' });
     const pool = getPool();
 
     try {
-        // Get the company of the user trying to scan
         const [userRows] = await pool.query<RowDataPacket[]>('SELECT company FROM users WHERE id = ?', [userId]);
         if (userRows.length === 0) {
             return res.status(404).json({ message: 'Usuario no encontrado.' });
         }
         const currentUserCompany = userRows[0].company;
+        const unique = [...new Set(serials.map((s: any) => String(s ?? '').trim()).filter(Boolean))] as string[];
+        if (unique.length === 0) return res.status(201).json({ message: 'No había series para guardar.' });
 
-        const valuesToInsert = [];
-        for (const serial of serials) {
-            // Check if the serial has been scanned before by ANYONE
-            const [existingScans] = await pool.query<RowDataPacket[]>(`
-                SELECT u.company 
-                FROM scans_series ss
-                JOIN users u ON ss.userId = u.id
-                WHERE ss.serial = ?
-            `, [serial]);
-
-            if (existingScans.length > 0) {
-                // It has been scanned. Check if the company is the same.
-                const ownerCompany = existingScans[0].company;
-                if (ownerCompany !== currentUserCompany) {
-                    // Conflict: another company owns this serial
-                    return res.status(409).json({ message: `La serie "${serial}" ya fue escaneada por otra empresa (${ownerCompany}).` });
-                }
-            }
-             // It's a new serial, or a rescan by the same company (e.g., in a different count).
-            // We also need to check for duplicates in the same count number.
-            const [duplicateInCount] = await pool.query<RowDataPacket[]>('SELECT id FROM scans_series WHERE serial = ? AND countNumber = ?', [serial, countNumber]);
-            if (duplicateInCount.length === 0) {
-                valuesToInsert.push([serial, zoneId, userId, countNumber]);
-            }
+        // 2 consultas por lote (antes eran 2 por serie).
+        const [owners] = await pool.query<RowDataPacket[]>(
+            'SELECT DISTINCT ss.serial, u.company FROM scans_series ss JOIN users u ON ss.userId = u.id WHERE ss.serial IN (?)', [unique]);
+        const foreign = owners.find(o => o.company !== currentUserCompany);
+        if (foreign) {
+            return res.status(409).json({ message: `La serie "${foreign.serial}" ya fue escaneada por otra empresa (${foreign.company}).` });
         }
-        
+        const [dups] = await pool.query<RowDataPacket[]>('SELECT serial FROM scans_series WHERE countNumber = ? AND serial IN (?)', [countNumber, unique]);
+        const inCount = new Set(dups.map(d => d.serial));
+        const valuesToInsert = unique.filter(s => !inCount.has(s)).map(s => [s, zoneId, userId, countNumber]);
+
         if (valuesToInsert.length > 0) {
-            const sql = 'INSERT INTO scans_series (serial, zoneId, userId, countNumber) VALUES ?';
-            await pool.query(sql, [valuesToInsert]);
+            await pool.query('INSERT IGNORE INTO scans_series (serial, zoneId, userId, countNumber) VALUES ?', [valuesToInsert]);
         }
-        
+
         res.status(201).json({ message: 'Lote de series guardado con éxito. Se omitieron duplicados en el mismo conteo.' });
 
     } catch (e: any) {
@@ -758,6 +746,29 @@ app.get('/api/reports/counts-report/series', async (req, res) => {
     }
 });
 
+// --- Conteo final de series: uno por serie, no uno por zona ---
+// Una serie vale 1 en la zona donde quedó confirmada: la del C3 si se hizo, o la de C1 cuando C1 y C2
+// la encontraron en la misma zona. Si C1 y C2 la vieron en zonas distintas, queda pendiente de C3
+// (la misma regla que el Informe Auditoría de Series). Antes se calculaba zona por zona y una serie con
+// C1 = C2 en una zona y C3 en otra sumaba 2.
+async function seriesFinalZones(company: string, zoneId?: string | null): Promise<Map<string, string>> {
+    const sql = `
+        SELECT ss.serial,
+               MAX(CASE WHEN ss.countNumber = 3 THEN ss.zoneId END) AS z3,
+               MAX(CASE WHEN ss.countNumber = 1 THEN ss.zoneId END) AS z1,
+               MAX(CASE WHEN ss.countNumber = 2 THEN ss.zoneId END) AS z2
+        FROM scans_series ss JOIN users u ON u.id = ss.userId
+        WHERE u.company = ?${zoneId ? ' AND ss.serial IN (SELECT serial FROM scans_series WHERE zoneId = ?)' : ''}
+        GROUP BY ss.serial`;
+    const [rows]: any = await getPool().query(sql, zoneId ? [company, zoneId] : [company]);
+    const out = new Map<string, string>();
+    for (const r of rows) {
+        const z = r.z3 ?? (r.z1 && r.z1 === r.z2 ? r.z1 : null);
+        if (z) out.set(r.serial, z);
+    }
+    return out;
+}
+
 app.get('/api/reports/sku-summary/all', async (req, res) => {
     const { company } = req.query;
     if (!company) {
@@ -789,6 +800,7 @@ app.get('/api/reports/sku-summary/all', async (req, res) => {
         `;
 
         const [rows]: any[] = await pool.query(sql, [company]);
+        const finalZones = await seriesFinalZones(String(company));
         
         const summary = rows.reduce((acc: any, row: any) => {
             const key = `${row.sku}-${row.type}`;
@@ -812,8 +824,7 @@ app.get('/api/reports/sku-summary/all', async (req, res) => {
             // --- LOGICA DE AUDITORIA ITEM POR ITEM ---
             let itemFinal = 0;
             if (row.type === 'serie') {
-                if (c3 > 0) itemFinal = 1;
-                else if (c1 > 0 && c2 > 0) itemFinal = 1;
+                itemFinal = finalZones.get(row.code) === row.zoneId ? 1 : 0;
             } else {
                 if (c3 > 0) itemFinal = c3;
                 else if (c1 > 0 && c1 === c2) itemFinal = c1;
@@ -875,6 +886,7 @@ app.get('/api/reports/sku-summary/by-zone', async (req, res) => {
         `;
         
         const [rows]: any[] = await pool.query(sql, params);
+        const finalZones = await seriesFinalZones(String(company), zoneId && zoneId !== 'all' ? String(zoneId) : null);
         
         const summary = rows.reduce((acc: any, row: any) => {
             const key = `${row.sku}-${row.type}`;
@@ -899,8 +911,7 @@ app.get('/api/reports/sku-summary/by-zone', async (req, res) => {
             // --- LOGICA DE AUDITORIA ITEM POR ITEM ---
             let itemFinal = 0;
             if (row.type === 'serie') {
-                if (c3 > 0) itemFinal = 1;
-                else if (c1 > 0 && c2 > 0) itemFinal = 1;
+                itemFinal = finalZones.get(row.code) === row.zoneId ? 1 : 0;
             } else {
                 if (c3 > 0) itemFinal = c3;
                 else if (c1 > 0 && c1 === c2) itemFinal = c1;

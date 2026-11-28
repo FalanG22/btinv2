@@ -168,6 +168,30 @@ export function registerMobileRoutes(app: express.Express) {
         }
     });
 
+    // --- Correcciones desde la colectora: solo lecturas propias, por client_id ---------------
+    // Anular: idempotente (si ya no está, responde deleted 0).
+    app.post('/api/m/scans/void', async (req, res) => {
+        const { userId, kind, clientId } = req.body || {};
+        const id = asStr(clientId).trim();
+        if (!userId || !id || !['series', 'ean', 'mp'].includes(kind)) return res.status(400).json({ message: 'userId, kind y clientId son requeridos.' });
+        try {
+            const table = kind === 'series' ? 'scans_series' : 'scans_ean';
+            const [r]: any = await getPool().query(`DELETE FROM ${table} WHERE client_id = ? AND userId = ?`, [id, userId]);
+            res.json({ deleted: r.affectedRows });
+        } catch (e: any) { res.status(500).json({ message: `Error al anular la lectura: ${e.message}` }); }
+    });
+
+    app.post('/api/m/scans/ean/quantity', async (req, res) => {
+        const { userId, clientId } = req.body || {};
+        const id = asStr(clientId).trim(), qty = Number(req.body?.quantity);
+        if (!userId || !id || !Number.isFinite(qty) || qty <= 0 || qty >= 1e9) return res.status(400).json({ message: 'userId, clientId y una cantidad válida son requeridos.' });
+        try {
+            const [r]: any = await getPool().query('UPDATE scans_ean SET quantity = ? WHERE client_id = ? AND userId = ?', [Math.round(qty * 1000) / 1000, id, userId]);
+            if (!r.affectedRows) return res.status(404).json({ message: 'La lectura no está en el servidor.' });
+            res.json({ ok: true });
+        } catch (e: any) { res.status(500).json({ message: `Error al corregir la cantidad: ${e.message}` }); }
+    });
+
     // --- Equipos ------------------------------------------------------------------------------
     app.post('/api/m/devices/register', async (req, res) => {
         const { id, name, userId, appVersion } = req.body || {};

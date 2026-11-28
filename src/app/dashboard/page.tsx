@@ -16,6 +16,7 @@ import {
 } from "@/components/ui/chart";
 import { Bar, BarChart, CartesianGrid, XAxis, YAxis, Legend } from "recharts";
 import PageHeader from "@/components/page-header";
+import { UnknownSeriesBanner } from "@/components/unknown-series-banner";
 import { ScanLine, MapPin, Box, ScanSearch, FileKey, Printer, Download } from "lucide-react";
 import { useState, useEffect } from "react";
 import { RefreshProductsButton } from "./refresh-products-button";
@@ -141,6 +142,8 @@ export default function DashboardPage() {
             </Button>
         </div>
       </PageHeader>
+
+      {userProfile?.role === 'admin' && <UnknownSeriesBanner company={userProfile.company} />}
 
       {isMobile && (
         <Card>

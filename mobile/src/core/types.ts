@@ -38,6 +38,12 @@ export interface Api {
   sessionReads(p: { zoneId: string; count: number; since: number }): Promise<{ items: { id: number; serial: string }[]; last: number; more: boolean }>;
   sendSeries(p: { zoneId: string; count: number; items: { clientId: string; serial: string; lote: string | null }[] }): Promise<{ clientId: string; status: ItemStatus }[]>;
   sendEan(p: { zoneId: string; count: number; sessionId: string; kind: 'ean' | 'mp'; items: { clientId: string; ean: string; quantity: number; lote: string | null }[] }): Promise<{ clientId: string; status: ItemStatus }[]>;
+  /** Borra en el servidor una lectura propia ya enviada (idempotente). */
+  voidScan(p: { kind: ScanKind; clientId: string }): Promise<void>;
+  /** Corrige la cantidad de una lectura EAN/MP propia ya enviada. */
+  updateQuantity(p: { clientId: string; quantity: number }): Promise<void>;
+  /** Número del inventario en curso: cambia cuando se archiva y se empieza otro. */
+  inventoryCurrent(): Promise<{ seq: number; startedAt: string | null }>;
 }
 
 /** Almacenamiento local (SQLite en el equipo; en memoria en las pruebas). */
@@ -55,4 +61,10 @@ export interface Store {
   setScanStatus(updates: { id: string; status: ScanStatus; reason: string | null }[]): Promise<void>;
   countScans(status: ScanStatus): Promise<number>;
   listScans(p: { zoneId: string; count: number; kind: ScanKind; limit: number }): Promise<Scan[]>;
+  getScan(id: string): Promise<Scan | undefined>;
+  deleteScan(id: string): Promise<void>;
+  updateScanQuantity(id: string, quantity: number): Promise<void>;
+  /** Borra las lecturas con esos estados (al empezar un inventario nuevo). */
+  clearScans(statuses: ScanStatus[]): Promise<void>;
+  deleteMetaPrefix(prefix: string): Promise<void>;
 }

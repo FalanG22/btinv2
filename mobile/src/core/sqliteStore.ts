@@ -96,6 +96,19 @@ export class SqliteStore implements Store {
     const r = await this.db.query('SELECT COUNT(*) AS n FROM scans WHERE status = ?', [status]);
     return Number(r.values?.[0]?.n ?? 0);
   }
+  async getScan(id: string) {
+    const r = await this.db.query('SELECT * FROM scans WHERE id = ?', [id]);
+    return r.values?.[0] ? toScan(r.values[0]) : undefined;
+  }
+  async deleteScan(id: string) { await this.db.run('DELETE FROM scans WHERE id = ?', [id], false); }
+  async updateScanQuantity(id: string, quantity: number) { await this.db.run('UPDATE scans SET quantity = ? WHERE id = ?', [quantity, id], false); }
+  async clearScans(statuses: ScanStatus[]) {
+    if (!statuses.length) return;
+    await this.db.run(`DELETE FROM scans WHERE status IN (${statuses.map(() => '?').join(',')})`, statuses, false);
+  }
+  async deleteMetaPrefix(prefix: string) {
+    await this.db.run("DELETE FROM meta WHERE substr(k, 1, ?) = ?", [prefix.length, prefix], false);
+  }
   async listScans(p: { zoneId: string; count: number; kind: ScanKind; limit: number }) {
     const r = await this.db.query(
       'SELECT * FROM scans WHERE zone_id = ? AND count = ? AND kind = ? ORDER BY scanned_at DESC LIMIT ?',

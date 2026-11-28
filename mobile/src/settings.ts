@@ -2,7 +2,7 @@ import { Preferences } from '@capacitor/preferences';
 import type { Session } from './core/httpApi';
 
 export const DEFAULT_SERVER = 'http://192.168.171.185:9002';
-export const APP_VERSION = '0.1.0';
+export const APP_VERSION = '0.2.0';
 
 const get = async (k: string) => (await Preferences.get({ key: k })).value;
 const set = (key: string, value: string) => Preferences.set({ key, value });
