@@ -17,7 +17,6 @@ import {
 import { Bar, BarChart, CartesianGrid, XAxis, YAxis, Legend } from "recharts";
 import PageHeader from "@/components/page-header";
 import { ScanLine, MapPin, Box, ScanSearch, FileKey, Printer, Download } from "lucide-react";
-import { Button } from "@/components/ui/button";
 import { useState, useEffect } from "react";
 import { RefreshProductsButton } from "./refresh-products-button";
 import { useUser, useDoc, useMemoFirebase, useFirestore } from "@/auth";
