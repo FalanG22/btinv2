@@ -13,7 +13,9 @@ const dbConfig = {
     port: process.env.DB_PORT ? parseInt(process.env.DB_PORT, 10) : 3306,
     waitForConnections: true,
     connectionLimit: 10,
-    queueLimit: 0
+    queueLimit: 0,
+    // DECIMAL llega como número (no texto): los SUM(quantity) de los reportes siguen siendo numéricos.
+    decimalNumbers: true
 };
 
 // Crear un pool de conexiones para reutilizar conexiones y mejorar el rendimiento

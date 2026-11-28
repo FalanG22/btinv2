@@ -8,6 +8,7 @@ import { getPool, checkDbConnection } from './database';
 import { v4 as uuidv4 } from 'uuid';
 import { registerLocalAuthRoutes } from './local-auth';
 import { registerPagedRoutes } from './paged';
+import { registerMobileRoutes } from './mobile';
 import http from 'http'; // Importar el módulo http
 import crypto from 'crypto';
 import { RowDataPacket } from 'mysql2';
@@ -67,6 +68,7 @@ app.get('/api/health', async (req, res) => {
 // Rutas de autenticación y gestión de usuarios locales (ver local-auth.ts)
 registerLocalAuthRoutes(app);
 registerPagedRoutes(app);
+registerMobileRoutes(app);
 
 app.get('/api/users', async (req, res) => {
     const { company } = req.query;
@@ -193,6 +195,8 @@ app.delete('/api/products/type/:type', async (req, res) => {
     try {
         const pool = getPool();
         await pool.query('DELETE FROM products WHERE type = ?', [type]);
+        // Los equipos con la APK ven una generación nueva y vuelven a bajar el maestro completo.
+        try { await pool.query('UPDATE master_meta SET generation = generation + 1 WHERE id = 1'); } catch { /* migración móvil todavía no aplicada */ }
         res.json({ message: `Todos los productos de tipo ${type} han sido eliminados.` });
     } catch (e: any) {
         res.status(500).json({ message: `Error al eliminar productos: ${e.message}` });
