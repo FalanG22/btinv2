@@ -20,6 +20,7 @@ import {
   Shield,
   Archive,
   Printer, // Added Printer icon
+  Smartphone,
 } from "lucide-react";
 
 export type NavItem = {
@@ -40,6 +41,7 @@ export const navItems: NavItem[] = [
   { href: "/ean-mp", icon: ScanSearch, label: "Escanear MP", roles: ["admin", "user"], isScan: true },
   { href: "/serials", icon: FileKey, label: "Escanear Series", roles: ["admin", "user"], isScan: true },
   { href: "/zones", icon: MapPin, label: "Zonas", roles: ["admin", "user"] },
+  { href: "/colectora", icon: Smartphone, label: "Colectora (APK)", roles: ["admin", "user"] },
   { href: "/my-history", icon: User, label: "Mi Historial", roles: ["admin", "user"]},
   
   // Admin Section
