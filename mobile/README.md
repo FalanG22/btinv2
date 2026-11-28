@@ -42,3 +42,7 @@ Plan completo: ver el documento "Plan: APK de escaneo para colectoras (Capacitor
 - Carga inicial por archivo SQLite armado en el servidor (hoy el primer sync baja el maestro por páginas de 5.000 vía `/api/m/master/changes`).
 - Autoactualización de la APK, HTTPS interno y pantalla web de equipos (revocar).
 - Probado: lógica de `src/core` (16 pruebas) y parser de QR. **No probado**: el plugin DataWedge y SQLite en una TC20 real, ni las rutas contra MySQL.
+
+## Publicar una versión firmada
+
+`.\gradlew.bat assembleRelease "-PappVersionCode=2" "-PappVersionName=0.2.0"` (las comillas dobles son necesarias en gradlew.bat) con `android/keystore.properties` presente. Subir siempre `appVersionCode`. Luego copiar el APK a `~/btscinv/apk/btscinv-colectora.apk` en el servidor y actualizar `latest.json` (ver `SERVIDOR.md`).
