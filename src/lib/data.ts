@@ -1,19 +1,13 @@
-// This file now only contains type definitions for our data structures.
-// All data fetching is handled by src/lib/actions.ts using the database connection from src/lib/db.ts.
 
-export type Company = {
-  id: string;
-  name: string;
-}
+// --- Type Definitions for the Front-End Application ---
 
 export type User = {
-    id: string;
-    name: string;
-    email: string;
-    role: 'admin' | 'user';
-    companyId: string;
-    createdAt: string;
-    password?: string; 
+  id: string;
+  name: string;
+  email: string;
+  company: 'BT' | 'SC' | 'CM';
+  role: 'admin' | 'user' | 'Etiquetas';
+  createdAt: string;
 };
 
 export type Zone = {
@@ -21,25 +15,72 @@ export type Zone = {
   name: string;
   description: string;
   createdAt: string;
-  companyId: string;
+  company: 'BT' | 'SC' | 'CM';
 };
 
 export type Product = {
-  code: string;
+  id?: string; // id puede ser opcional si el código es la clave
+  code: string; // EAN or Serial
   sku: string;
   description: string;
+  type: 'ean' | 'serie';
 };
 
-export type ScannedArticle = {
-  id: string;
-  ean: string;
-  sku: string;
-  description: string;
-  scannedAt: string;
-  zoneId: string;
-  zoneName: string;
-  userId: string;
-  countNumber: number;
-  isSerial?: boolean;
-  companyId: string;
+// --- Type Definitions for API Payloads and Reports ---
+
+// Represents an aggregated EAN scan session for a user.
+export type SessionEAN = {
+    id: string;
+    userId: string;
+    userName: string;
+    userCompany: 'BT' | 'SC' | 'CM';
+    zoneId: string;
+    zoneName: string;
+    countNumber: number;
+    syncDate: string; // ISO string or other date representation
+    articles: {
+        ean: string;
+        sku: string;
+        description: string;
+        quantity: number;
+    }[];
+}
+
+// Represents all scan records for a single, unique serial number.
+export type ScanSeries = {
+    id: string; // The serial number
+    C1_Escaneos?: ScanEvent[];
+    C2_Escaneos?: ScanEvent[];
+    C3_Escaneos?: ScanEvent[];
+}
+
+export type ScanEvent = {
+    userId: string;
+    userName: string;
+    userCompany: 'BT' | 'SC' | 'CM';
+    zoneId: string;
+    zoneName: string;
+    scannedAt: string; // ISO string or other date representation
+}
+
+// Represents a row in the SKU summary report
+export type SkuSummaryItem = {
+    sku: string;
+    description: string;
+    isSerial: boolean;
+    count1: number;
+    count2: number;
+    count3: number;
+    finalCount: number; // Correctly aggregated final count
+    total: number;
+};
+
+// Represents a row in the Series SKU summary report
+export type SkuSummarySeriesItem = {
+    sku: string;
+    description: string;
+    count1: number;
+    count2: number;
+    count3: number;
+    total: number;
 };

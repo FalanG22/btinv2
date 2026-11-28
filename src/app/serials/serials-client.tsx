@@ -1,22 +1,25 @@
 
 "use client";
 
-import { useState, useTransition, useEffect, useMemo, useCallback } from "react";
+import { useState, useTransition, useEffect, useMemo, useCallback, useRef } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import type { z } from "zod";
-import { addSerialsBatch, validateEan } from "@/lib/actions";
-import type { Zone } from "@/lib/data";
+import { addSerialsBatch } from "@/lib/actions";
+import type { Zone, Product } from "@/lib/data";
 import { scanSchema } from "@/lib/schemas";
 import { useToast } from "@/hooks/use-toast";
+import { getProductByCode } from "@/lib/idb";
+import * as XLSX from "xlsx";
+import { useUser } from "@/auth";
 
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle, CardFooter } from "@/components/ui/card";
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
 import { Input } from "@/components/ui/input";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Combobox } from "@/components/ui/combobox";
-import { Loader2, ScanLine, ArrowLeft, UploadCloud, Trash2, Trash } from "lucide-react";
+import { Loader2, ScanLine, ArrowLeft, UploadCloud, Trash2, Trash, WifiOff, RefreshCw } from "lucide-react";
 import { format } from 'date-fns';
 import PageHeader from "@/components/page-header";
 import {
@@ -30,13 +33,22 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import {
   Tooltip,
   TooltipContent,
   TooltipProvider,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { cn } from "@/lib/utils";
+import { useIsMobile } from "@/hooks/use-mobile";
 
+
+type SerialsClientProps = {
+  zones: Zone[];
+  resumeZoneId?: string | null;
+  resumeCount?: number | null;
+};
 
 type Step = 'zone' | 'count' | 'scan';
 
@@ -50,6 +62,8 @@ type SubmissionDetails = {
     countNumber: number;
     quantity: number;
 } | null;
+
+const ITEMS_PER_PAGE = 15;
 
 // Helper to play a sound
 const playErrorSound = () => {
@@ -70,18 +84,46 @@ const playErrorSound = () => {
     oscillator.stop(audioContext.currentTime + 0.5);
 };
 
+const validateCodeFromIndexedDB = async (code: string): Promise<{ product: Product | null }> => {
+    try {
+        const product = await getProductByCode(code);
+        return { product };
+    } catch (e) {
+        console.error("Failed to read from IndexedDB", e);
+        return { product: null };
+    }
+};
 
-export default function SerialsClient({ zones }: { zones: Zone[] }) {
+
+export default function SerialsClient({ zones, resumeZoneId, resumeCount }: SerialsClientProps) {
   const [isPending, startTransition] = useTransition();
   const [isFinalizing, startFinalizing] = useTransition();
   const { toast } = useToast();
   const [isClient, setIsClient] = useState(false);
+  const { user } = useUser();
+  const isMobile = useIsMobile();
   
   const [step, setStep] = useState<Step>('zone');
   const [selectedZone, setSelectedZone] = useState<Zone | null>(null);
   const [selectedCount, setSelectedCount] = useState<number | null>(null);
   const [stagedSerials, setStagedSerials] = useState<StagedSerial[]>([]);
   const [submissionDetails, setSubmissionDetails] = useState<SubmissionDetails>(null);
+  const [lastAddedSerial, setLastAddedSerial] = useState<string | null>(null);
+  const [showOfflineWarning, setShowOfflineWarning] = useState(false);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [zoneInput, setZoneInput] = useState('');
+  const [currentPage, setCurrentPage] = useState(1);
+
+
+  useEffect(() => {
+    if (lastAddedSerial) {
+      const timer = setTimeout(() => {
+        setLastAddedSerial(null);
+      }, 5000); // Duration of the animation
+      return () => clearTimeout(timer);
+    }
+  }, [lastAddedSerial]);
+
 
   const getStorageKey = useCallback(() => {
     if (!selectedZone || !selectedCount) return null;
@@ -90,31 +132,194 @@ export default function SerialsClient({ zones }: { zones: Zone[] }) {
 
   useEffect(() => {
     setIsClient(true);
+    if (resumeZoneId && resumeCount) {
+        const zone = zones.find(z => z.id === resumeZoneId);
+        if (zone) {
+            setSelectedZone(zone);
+            setSelectedCount(resumeCount);
+            setStep('scan');
+        }
+    }
+  }, [resumeZoneId, resumeCount, zones]);
+
+  // QR Code Zone Scan Logic
+  useEffect(() => {
+    if (step === 'zone' && zoneInput) {
+      const matchingZone = zones.find(z => z.name === zoneInput);
+      if (matchingZone) {
+        handleZoneSelect(matchingZone.id);
+      }
+    }
+  }, [zoneInput, zones, step]);
+
+
+  useEffect(() => {
     const key = getStorageKey();
     if (key) {
         const savedSerials = localStorage.getItem(key);
         if (savedSerials) {
-            setStagedSerials(JSON.parse(savedSerials));
+            const parsed = JSON.parse(savedSerials);
+            setStagedSerials(parsed);
+            if (parsed.length > 0) {
+                setShowOfflineWarning(true);
+            }
         } else {
             setStagedSerials([]);
+            setShowOfflineWarning(false);
         }
     }
   }, [step, selectedZone, selectedCount, getStorageKey]);
+  
+  const handleDeleteSingleStagedSerial = (serialToDelete: string) => {
+    const updatedSerials = stagedSerials.filter(s => s.serial !== serialToDelete);
+    setStagedSerials(updatedSerials);
+    const key = getStorageKey();
+    if (key) {
+        localStorage.setItem(key, JSON.stringify(updatedSerials));
+    }
+    if (updatedSerials.length === 0) {
+        setShowOfflineWarning(false);
+    }
+    toast({
+        title: "Serie Eliminada",
+        description: "El número de serie ha sido eliminado de la cola.",
+    });
+  };
 
-  // Effect for online/offline sync
+  const downloadSessionXLSX = useCallback((serialsToExport: StagedSerial[]) => {
+    if (!selectedZone || selectedCount === null || serialsToExport.length === 0) {
+      return false;
+    }
+
+    const idCarga = `carga-series-${Date.now()}`;
+    const fecha = new Date();
+    
+    const dataToExport = serialsToExport.map(item => ({
+      idcarga: idCarga,
+      conteo: selectedCount,
+      zona: selectedZone.name,
+      fecha: format(fecha, "dd/MM/yyyy HH:mm:ss"),
+      serie: item.serial,
+    }));
+    
+    try {
+      const worksheet = XLSX.utils.json_to_sheet(dataToExport);
+      const workbook = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(workbook, worksheet, "Escaneo Series");
+      
+      const filename = `Escaneo_Series_${selectedZone.name}_C${selectedCount}_${format(fecha, "yyyyMMddHHmm")}.xlsx`;
+      
+      XLSX.writeFile(workbook, filename);
+      return true;
+
+    } catch (error) {
+      console.error("Error exporting to XLSX:", error);
+      toast({
+        variant: "destructive",
+        title: "Error de Exportación",
+        description: "No se pudo generar el archivo XLSX.",
+      });
+      return false;
+    }
+  }, [selectedZone, selectedCount, toast]);
+
+
+ const handleFinalize = useCallback((silent = false) => {
+    if (!user) {
+      if (!silent) toast({ title: "Error de autenticación", description: "No se pudo verificar el usuario.", variant: "destructive" });
+      return;
+    }
+
+    const storageKey = getStorageKey();
+    if (!storageKey) {
+        if (!silent) toast({ title: "Error", description: "No se pudo determinar la sesión actual.", variant: "destructive" });
+        return;
+    }
+
+    const serialsToProcessJSON = localStorage.getItem(storageKey);
+    const serialsToProcess: StagedSerial[] = serialsToProcessJSON ? JSON.parse(serialsToProcessJSON) : [];
+
+    if (!selectedZone || selectedCount === null || serialsToProcess.length === 0) {
+      if (!silent) toast({ title: "Sin series", description: "No hay números de serie para cargar.", variant: "destructive" });
+      return;
+    }
+
+    startFinalizing(async () => {
+      // --- Main Finalize Logic ---
+      if (!silent) {
+        const downloaded = downloadSessionXLSX(serialsToProcess);
+        if (!downloaded) {
+          return;
+        }
+      }
+
+      if (isClient && !navigator.onLine) {
+        if (!silent) {
+          toast({
+            title: "Modo Offline: Datos Guardados",
+            description: "Tus escaneos están guardados en este dispositivo. Se subirán automáticamente cuando recuperes la conexión.",
+            variant: "default",
+            duration: 6000,
+          });
+        }
+        setShowOfflineWarning(true);
+        return;
+      }
+
+      try {
+        const serialsToUpload = serialsToProcess.map(s => s.serial);
+        const result = await addSerialsBatch(user.uid, serialsToUpload, selectedZone.id, selectedCount);
+
+        if (result.error) {
+          // Check for the specific conflict error
+          const conflictMatch = result.error.match(/La serie "([^"]+)" ya fue escaneada por otra empresa/);
+          if (conflictMatch) {
+            const conflictingSerial = conflictMatch[1];
+            toast({
+              title: "Conflicto de Propiedad",
+              description: result.error,
+              variant: "destructive",
+              duration: 10000,
+              action: (
+                <Button variant="secondary" size="sm" onClick={() => handleDeleteSingleStagedSerial(conflictingSerial)}>
+                  Eliminar Serie de la Lista
+                </Button>
+              )
+            });
+          } else {
+            toast({ title: "Error de carga", description: `${result.error}. Tus datos permanecen guardados localmente.`, variant: "destructive" });
+          }
+          setShowOfflineWarning(true);
+        } else {
+          setSubmissionDetails({
+            zoneName: selectedZone?.name || 'Desconocida',
+            countNumber: selectedCount || 0,
+            quantity: serialsToProcess.length,
+          });
+          setShowOfflineWarning(false);
+          localStorage.removeItem(storageKey);
+        }
+      } catch (error) {
+        toast({ title: "Error de Conexión", description: "No se pudo contactar al servidor. Tus datos permanecen guardados localmente.", variant: "destructive" });
+        setShowOfflineWarning(true);
+      }
+    });
+  }, [user, selectedZone, selectedCount, getStorageKey, downloadSessionXLSX, isClient, toast, handleDeleteSingleStagedSerial]);
+
+
   useEffect(() => {
     const handleOnline = () => {
       const key = getStorageKey();
       if (key) {
-        const savedSerials = localStorage.getItem(key);
-        if (savedSerials) {
-          const parsedSerials = JSON.parse(savedSerials);
-          if (parsedSerials.length > 0) {
-            toast({
-              title: "Conexión recuperada",
-              description: `Subiendo ${parsedSerials.length} series guardadas...`,
+        const savedScans = localStorage.getItem(key);
+        if (savedScans) {
+          const parsed = JSON.parse(savedScans);
+          if (parsed.length > 0) {
+             toast({
+                title: "Conexión recuperada",
+                description: `Subiendo ${parsed.length} series guardadas...`,
             });
-            handleFinalize(true); // silent = true
+            handleFinalize(true);
           }
         }
       }
@@ -122,9 +327,10 @@ export default function SerialsClient({ zones }: { zones: Zone[] }) {
 
     window.addEventListener('online', handleOnline);
     return () => {
-      window.removeEventListener('online', handleOnline);
+        window.removeEventListener('online', handleOnline);
     };
-  }, [getStorageKey]);
+}, [getStorageKey, toast, handleFinalize]);
+
 
   const form = useForm<z.infer<typeof scanSchema>>({
     resolver: zodResolver(scanSchema),
@@ -141,8 +347,10 @@ export default function SerialsClient({ zones }: { zones: Zone[] }) {
   }, [selectedZone, selectedCount, form]);
 
   const onSubmit = (values: z.infer<typeof scanSchema>) => {
-    const serial = values.ean; // 'ean' field from schema is used for serial here
+    // Remove leading zeros from the serial number.
+    const serial = values.ean.replace(/^0+/, "");
     startTransition(async () => {
+      
       // 1. Check for duplicates locally
       if (stagedSerials.some(s => s.serial === serial)) {
           playErrorSound();
@@ -155,24 +363,24 @@ export default function SerialsClient({ zones }: { zones: Zone[] }) {
           return;
       }
       
-      // 2. Validate if Serial exists in master products and is the correct type
-      const { exists, isSerial } = await validateEan(serial);
-      if (!exists) {
+      // 2. Validate if Serial exists in master products and is the correct type from IndexedDB
+      const { product } = await validateCodeFromIndexedDB(serial);
+      if (!product) {
         playErrorSound();
         toast({
           title: "Código no Encontrado",
-          description: `La serie "${serial}" no existe en el maestro de artículos.`,
+          description: `La serie "${serial}" no existe en el maestro de artículos. Intente actualizar el maestro.`,
           variant: "destructive",
         });
         form.reset({ ean: "", zoneId: selectedZone?.id, countNumber: selectedCount ?? undefined });
         return;
       }
 
-      if (!isSerial) {
+      if (product.type !== 'serie') {
         playErrorSound();
         toast({
           title: "Tipo de Código Incorrecto",
-          description: "El código escaneado es un EAN. Utiliza la pantalla de 'Escanear EAN'.",
+          description: `El código "${serial}" es un EAN. Por favor, utilice la pantalla de 'Escanear EAN'.`,
           variant: "destructive",
         });
         form.reset({ ean: "", zoneId: selectedZone?.id, countNumber: selectedCount ?? undefined });
@@ -183,16 +391,13 @@ export default function SerialsClient({ zones }: { zones: Zone[] }) {
       const newSerial = { serial, scannedAt: new Date().toISOString() };
       const updatedSerials = [newSerial, ...stagedSerials];
       setStagedSerials(updatedSerials);
+      setLastAddedSerial(serial);
       
       const key = getStorageKey();
       if (key) {
           localStorage.setItem(key, JSON.stringify(updatedSerials));
       }
 
-      toast({
-        title: "Serie Añadida",
-        description: `Número de serie ${serial} preparado para cargar.`,
-      });
       form.reset({ ean: "", zoneId: selectedZone?.id, countNumber: selectedCount ?? undefined });
     });
   };
@@ -203,59 +408,10 @@ export default function SerialsClient({ zones }: { zones: Zone[] }) {
       setStagedSerials([]);
       form.reset({ ean: "", zoneId: "", countNumber: undefined });
       setSubmissionDetails(null);
+      setShowOfflineWarning(false);
       setStep('zone');
+      setZoneInput('');
   }
-
-  const handleFinalize = (silent = false) => {
-    if (!selectedZone || selectedCount === null || stagedSerials.length === 0) {
-        if (!silent) {
-            toast({ title: "Sin series", description: "No hay números de serie para cargar.", variant: "destructive" });
-        }
-        return;
-    }
-    
-    if (isClient && !navigator.onLine) {
-        if (!silent) {
-            toast({
-                title: "Estás desconectado",
-                description: "Los escaneos se han guardado. Se cargarán cuando vuelvas a tener conexión.",
-                variant: "destructive"
-            });
-        }
-        return;
-    }
-
-    startFinalizing(async () => {
-        const serialsToUpload = stagedSerials.map(s => s.serial);
-        const result = await addSerialsBatch(serialsToUpload, selectedZone.id, selectedCount);
-        if (result.error) {
-            toast({ title: "Error", description: result.error, variant: "destructive" });
-        } else {
-            setSubmissionDetails({
-                zoneName: selectedZone?.name || 'Desconocida',
-                countNumber: selectedCount || 0,
-                quantity: stagedSerials.length,
-            });
-            const key = getStorageKey();
-            if (key) {
-                localStorage.removeItem(key);
-            }
-        }
-    });
-  };
-
-  const handleDeleteSingleStagedSerial = (serialToDelete: string) => {
-    const updatedSerials = stagedSerials.filter(s => s.serial !== serialToDelete);
-    setStagedSerials(updatedSerials);
-    const key = getStorageKey();
-    if (key) {
-        localStorage.setItem(key, JSON.stringify(updatedSerials));
-    }
-    toast({
-        title: "Serie Eliminada",
-        description: "El número de serie ha sido eliminado de la cola.",
-    });
-  };
   
   const handleDeleteAllStagedSerials = () => {
       setStagedSerials([]);
@@ -263,6 +419,7 @@ export default function SerialsClient({ zones }: { zones: Zone[] }) {
       if (key) {
           localStorage.removeItem(key);
       }
+      setShowOfflineWarning(false);
       toast({
           title: "Cola Vaciada",
           description: "Todas las series preparadas para esta sesión han sido eliminadas.",
@@ -275,6 +432,15 @@ export default function SerialsClient({ zones }: { zones: Zone[] }) {
     if (zone) {
       setSelectedZone(zone);
       setStep('count');
+    }
+  };
+
+  const handleZoneEnter = () => {
+    const matchingZone = zones.find(
+      z => z.name.toLowerCase() === zoneInput.toLowerCase()
+    );
+    if (matchingZone) {
+      handleZoneSelect(matchingZone.id);
     }
   };
 
@@ -292,10 +458,16 @@ export default function SerialsClient({ zones }: { zones: Zone[] }) {
       setSelectedZone(null);
        form.reset({ ean: "", zoneId: "", countNumber: undefined });
       setStep('zone');
+      setZoneInput('');
     }
   };
   
-  const zoneOptions = zones.map(zone => ({ label: zone.name, value: zone.id }));
+  const zoneOptions = useMemo(() => 
+      zones
+          .slice()
+          .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }))
+          .map(zone => ({ label: zone.name, value: zone.id })),
+  [zones]);
 
   const currentTitle = useMemo(() => {
     if (step === 'zone') return 'Escaneo de Series: Seleccionar Zona';
@@ -304,60 +476,102 @@ export default function SerialsClient({ zones }: { zones: Zone[] }) {
     return 'Escanear';
   }, [step, selectedZone, selectedCount]);
 
+  const handleFocusInput = () => {
+    if (inputRef.current) {
+        inputRef.current.focus();
+    }
+  };
+
+  const totalPages = Math.ceil(stagedSerials.length / ITEMS_PER_PAGE);
+  const paginatedData = useMemo(() => {
+    const start = (currentPage - 1) * ITEMS_PER_PAGE;
+    const end = start + ITEMS_PER_PAGE;
+    return stagedSerials.slice(start, end);
+  }, [stagedSerials, currentPage]);
+
+  const handlePreviousPage = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    setCurrentPage(prev => Math.max(prev - 1, 1));
+  };
+
+  const handleNextPage = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    setCurrentPage(prev => Math.min(prev + 1, totalPages));
+  };
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [stagedSerials]);
+
+
   return (
     <TooltipProvider>
-    <div className="grid flex-1 items-start gap-4 lg:gap-8">
-      <PageHeader title={currentTitle}>
-        <div className="flex items-center gap-2">
-          {step === 'scan' && (
-            <>
-              <Button onClick={() => handleFinalize()} disabled={isFinalizing || stagedSerials.length === 0}>
-                  {isFinalizing ? <Loader2 className="mr-2 animate-spin" /> : <UploadCloud className="mr-2" />}
-                  Finalizar y Subir ({stagedSerials.length})
-              </Button>
-               <AlertDialog>
-                <AlertDialogTrigger asChild>
-                   <Button variant="destructive" size="icon" disabled={stagedSerials.length === 0}>
-                        <Trash className="h-4 w-4" />
-                        <span className="sr-only">Eliminar Todo</span>
-                    </Button>
-                </AlertDialogTrigger>
-                <AlertDialogContent>
-                    <AlertDialogHeader>
-                        <AlertDialogTitle>¿Estás absolutely seguro?</AlertDialogTitle>
-                        <AlertDialogDescription>
-                            Esta acción no se puede deshacer. Se eliminarán permanentemente los {stagedSerials.length} números de serie preparados para esta sesión.
-                        </AlertDialogDescription>
-                    </AlertDialogHeader>
-                    <AlertDialogFooter>
-                        <AlertDialogCancel>Cancelar</AlertDialogCancel>
-                        <AlertDialogAction onClick={handleDeleteAllStagedSerials} className="bg-destructive hover:bg-destructive/90">
-                            Eliminar Todo
-                        </AlertDialogAction>
-                    </AlertDialogFooter>
-                </AlertDialogContent>
-              </AlertDialog>
-            </>
-          )}
-          {step !== 'zone' && (
-            <Button variant="outline" size="sm" onClick={handleBack}><ArrowLeft className="mr-2 h-4 w-4" />Volver</Button>
-          )}
+    <div className="grid flex-1 items-start gap-4 lg:gap-8" onClick={handleFocusInput}>
+      {step === 'scan' ? (
+        <div className="flex flex-wrap items-center justify-between gap-4 mb-4">
+             <div className="bg-muted text-muted-foreground px-3 py-1.5 text-sm rounded-md">
+                {currentTitle}
+            </div>
+            <div className="flex items-center gap-2">
+                <Button onClick={() => handleFinalize()} disabled={isFinalizing || stagedSerials.length === 0}>
+                    {isFinalizing ? <Loader2 className="mr-2 animate-spin" /> : <UploadCloud className="mr-2" />}
+                    Finalizar y Subir ({stagedSerials.length})
+                </Button>
+                <AlertDialog>
+                    <AlertDialogTrigger asChild>
+                    <Button variant="destructive" size="icon" disabled={stagedSerials.length === 0}>
+                            <Trash className="h-4 w-4" />
+                            <span className="sr-only">Eliminar Todo</span>
+                        </Button>
+                    </AlertDialogTrigger>
+                    <AlertDialogContent>
+                        <AlertDialogHeader>
+                            <AlertDialogTitle>¿Estás absolutamente seguro?</AlertDialogTitle>
+                            <AlertDialogDescription>
+                                Esta acción no se puede deshacer. Se eliminarán permanentemente los {stagedSerials.length} números de serie preparados para esta sesión.
+                            </AlertDialogDescription>
+                        </AlertDialogHeader>
+                        <AlertDialogFooter>
+                            <AlertDialogCancel>Cancelar</AlertDialogCancel>
+                            <AlertDialogAction onClick={handleDeleteAllStagedSerials} className="bg-destructive hover:bg-destructive/90">
+                                Eliminar Todo
+                            </AlertDialogAction>
+                        </AlertDialogFooter>
+                    </AlertDialogContent>
+                </AlertDialog>
+                <Button variant="outline" size="sm" onClick={handleBack}><ArrowLeft className="mr-2 h-4 w-4" />Volver</Button>
+            </div>
         </div>
-      </PageHeader>
+      ) : (
+        <PageHeader title={currentTitle}>
+            {step !== 'zone' && (
+                <Button variant="outline" size="sm" onClick={handleBack}><ArrowLeft className="mr-2 h-4 w-4" />Volver</Button>
+            )}
+        </PageHeader>
+      )}
 
       {step === 'zone' && (
         <Card>
           <CardHeader>
             <CardTitle>Seleccionar Zona de Escaneo</CardTitle>
-            <CardDescription>Elige la zona donde escanearás los números de serie.</CardDescription>
+            <CardDescription>Elige la zona donde escanearás los números de serie, o escanea el QR de la zona.</CardDescription>
           </CardHeader>
           <CardContent>
              <Combobox
                 options={zoneOptions}
                 onChange={handleZoneSelect}
                 placeholder="Selecciona una zona"
-                searchPlaceholder="Buscar zonas..."
+                searchPlaceholder="Buscar o escanear zona..."
                 emptyText="No se encontraron zonas."
+              />
+               <Input 
+                type="text"
+                value={zoneInput}
+                onChange={(e) => setZoneInput(e.target.value)}
+                onKeyDown={(e) => e.key === 'Enter' && handleZoneEnter()}
+                className="opacity-0 w-0 h-0 p-0 m-0 border-0"
+                autoFocus
+                inputMode="none"
               />
           </CardContent>
         </Card>
@@ -381,68 +595,92 @@ export default function SerialsClient({ zones }: { zones: Zone[] }) {
 
       {step === 'scan' && (
         <div className="grid auto-rows-max items-start gap-4 lg:grid-cols-2 lg:gap-8">
-          <Card className="w-full">
-            <CardHeader>
-              <CardTitle className="text-xl sm:text-2xl">Escanear Serie</CardTitle>
-              <CardDescription className="hidden sm:block">Ingresa un número de serie para prepararlo para la carga. La serie debe existir en el maestro de artículos.</CardDescription>
-            </CardHeader>
-            <CardContent>
-              <Form {...form}>
-                <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-4">
-                  <FormField
-                    control={form.control}
-                    name="ean"
-                    render={({ field }) => (
-                      <FormItem>
-                        <FormLabel>Número de Serie</FormLabel>
-                        <div className="flex items-start gap-2">
-                           <FormControl>
-                            <Input placeholder="ej., SN123456789" {...field} autoFocus />
-                          </FormControl>
-                          <Button type="submit" disabled={isPending} size="icon" className="shrink-0">
-                            {isPending ? (
-                              <Loader2 className="h-5 w-5 animate-spin" />
-                            ) : (
-                              <ScanLine className="h-5 w-5" />
-                            )}
-                            <span className="sr-only">Añadir Serie</span>
-                          </Button>
-                        </div>
-                        <FormMessage />
-                      </FormItem>
-                    )}
-                  />
-                   <FormField control={form.control} name="zoneId" render={() => <FormItem />} />
-                   <FormField control={form.control} name="countNumber" render={() => <FormItem />} />
-                </form>
-              </Form>
-            </CardContent>
-          </Card>
+          
+           {showOfflineWarning && (
+                <div className="lg:col-span-2">
+                    <Alert variant="destructive" className="animate-pulse">
+                        <WifiOff className="h-4 w-4" />
+                        <AlertTitle>Modo Offline</AlertTitle>
+                        <AlertDescription className="flex items-center gap-2">
+                           <RefreshCw className="h-4 w-4" />
+                           <span>Datos guardados localmente, pendientes de sincronización.</span>
+                        </AlertDescription>
+                    </Alert>
+                </div>
+            )}
+          
+          <div className={cn(isMobile && "absolute -top-[9999px] -left-[9999px]")}>
+            <Card className="w-full">
+                <CardContent className="pt-6">
+                <Form {...form}>
+                    <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-4">
+                    <FormField
+                        control={form.control}
+                        name="ean"
+                        render={({ field: { ref, ...field } }) => (
+                        <FormItem>
+                            <FormLabel className="text-xs">Número de Serie</FormLabel>
+                            <div className="flex items-start gap-2">
+                            <FormControl>
+                                <Input
+                                    {...field}
+                                    autoFocus
+                                    ref={(e) => {
+                                        ref(e);
+                                        (inputRef as React.MutableRefObject<HTMLInputElement | null>).current = e;
+                                    }}
+                                    onBlur={handleFocusInput}
+                                    inputMode="none"
+                                />
+                            </FormControl>
+                            <Button type="submit" disabled={isPending} size="icon" className="shrink-0">
+                                {isPending ? (
+                                <Loader2 className="h-5 w-5 animate-spin" />
+                                ) : (
+                                <ScanLine className="h-5 w-5" />
+                                )}
+                                <span className="sr-only">Añadir Serie</span>
+                            </Button>
+                            </div>
+                            <FormMessage />
+                        </FormItem>
+                        )}
+                    />
+                    <FormField control={form.control} name="zoneId" render={() => <FormItem />} />
+                    <FormField control={form.control} name="countNumber" render={() => <FormItem />} />
+                    </form>
+                </Form>
+                </CardContent>
+            </Card>
+           </div>
 
-          <Card>
-            <CardHeader>
-              <CardTitle className="text-xl sm:text-2xl">Series Preparadas</CardTitle>
-              <CardDescription className="hidden sm:block">Números de serie esperando para ser cargados.</CardDescription>
+          <Card className={cn(isMobile && "lg:col-span-2")}>
+             <CardHeader className="pt-4 pb-2">
+                <CardTitle className="text-sm font-semibold">
+                    Series Preparadas (Total: {stagedSerials.length})
+                </CardTitle>
             </CardHeader>
-            <CardContent>
+            <CardContent className="p-0">
               <Table>
                 <TableHeader>
                   <TableRow>
-                    <TableHead>Número de Serie</TableHead>
-                    <TableHead>Hora</TableHead>
-                    <TableHead className="text-right">Acción</TableHead>
+                    <TableHead className="py-2 text-xs">Número de Serie</TableHead>
+                    <TableHead className="py-2 text-xs">Hora</TableHead>
+                    <TableHead className="py-2 text-xs text-right">Acción</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {stagedSerials.length > 0 ? (
-                    stagedSerials.map(item => (
-                      <TableRow key={item.serial}>
-                        <TableCell className="font-medium">{item.serial}</TableCell>
-                        <TableCell>{isClient ? format(new Date(item.scannedAt), "HH:mm:ss") : '...'}</TableCell>
-                        <TableCell className="text-right">
+                  {paginatedData.length > 0 ? (
+                    paginatedData.map(item => (
+                      <TableRow key={item.serial} className={cn(
+                        lastAddedSerial === item.serial && "animate-flash-green"
+                      )}>
+                        <TableCell className="p-2 text-xs font-medium">{item.serial}</TableCell>
+                        <TableCell className="p-2 text-xs">{isClient ? format(new Date(item.scannedAt), "HH:mm:ss") : '...'}</TableCell>
+                        <TableCell className="p-2 text-xs text-right">
                           <Tooltip>
                             <TooltipTrigger asChild>
-                              <Button variant="ghost" size="icon" onClick={() => handleDeleteSingleStagedSerial(item.serial)}>
+                              <Button variant="ghost" size="icon" onClick={() => handleDeleteSingleStagedSerial(item.serial)} className="h-7 w-7">
                                 <Trash2 className="h-4 w-4 text-destructive" />
                                 <span className="sr-only">Eliminar serie</span>
                               </Button>
@@ -462,6 +700,33 @@ export default function SerialsClient({ zones }: { zones: Zone[] }) {
                 </TableBody>
               </Table>
             </CardContent>
+            {totalPages > 1 && (
+                <CardFooter className="flex items-center justify-between pt-4 border-t">
+                    <div className="text-xs text-muted-foreground">
+                        Página <strong>{currentPage}</strong> de <strong>{totalPages}</strong>
+                    </div>
+                    <div className="flex items-center gap-2">
+                        <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={handlePreviousPage}
+                            disabled={currentPage === 1}
+                        >
+                            Anterior
+                        </Button>
+                        <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={handleNextPage}
+                            disabled={currentPage === totalPages}
+                        >
+                            Siguiente
+                        </Button>
+                    </div>
+                </CardFooter>
+            )}
           </Card>
         </div>
       )}
@@ -490,5 +755,3 @@ export default function SerialsClient({ zones }: { zones: Zone[] }) {
     </TooltipProvider>
   );
 }
-
-    

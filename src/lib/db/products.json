@@ -1,0 +1,51 @@
+
+[
+  {
+    "code": "8412345678901",
+    "sku": "SKU-001",
+    "description": "Caja de Tornillos 5mm",
+    "type": "ean"
+  },
+  {
+    "code": "8412345678902",
+    "sku": "SKU-002",
+    "description": "Paquete de Pilas AA",
+    "type": "ean"
+  },
+  {
+    "code": "9876543210001",
+    "sku": "SKU-LAP-01",
+    "description": "Laptop Modelo X",
+    "type": "serie"
+  },
+  {
+    "code": "8412345678904",
+    "sku": "SKU-004",
+    "description": "Agua Mineral 1L",
+    "type": "ean"
+  },
+  {
+    "code": "9876543210002",
+    "sku": "SKU-MON-02",
+    "description": "Monitor 24 pulgadas",
+    "type": "serie"
+  },
+  {
+    "code": "9876543210003",
+    "sku": "SKU-CAM-03",
+    "description": "Cámara de Seguridad",
+    "type": "serie"
+  },
+  {
+    "code": "7796448205154",
+    "sku": "SKU-COL-01",
+    "description": "Colchón Bedtime",
+    "type": "ean"
+  },
+  {
+    "code": "7796448054691",
+    "sku": "SKU-COL-02",
+    "description": "Almohada Bedtime",
+    "type": "ean"
+  }
+]

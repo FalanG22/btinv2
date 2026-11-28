@@ -1,3 +1,4 @@
+
 "use client"
 
 import * as React from "react"
@@ -27,6 +28,7 @@ type ComboboxProps = {
     searchPlaceholder?: string
     emptyText?: string
     className?: string
+    disabled?: boolean
 }
 
 export function Combobox({ 
@@ -36,9 +38,14 @@ export function Combobox({
     placeholder = "Select an option...", 
     searchPlaceholder = "Search...", 
     emptyText = "No options found.",
-    className 
+    className,
+    disabled
 }: ComboboxProps) {
   const [open, setOpen] = React.useState(false)
+
+  const selectedLabel = React.useMemo(() => {
+    return options.find((option) => option.value === value)?.label || placeholder;
+  }, [options, value, placeholder]);
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -48,14 +55,13 @@ export function Combobox({
           role="combobox"
           aria-expanded={open}
           className={cn("w-full justify-between font-normal", !value && "text-muted-foreground", className)}
+          disabled={disabled}
         >
-          {value
-            ? options.find((option) => option.value === value)?.label
-            : placeholder}
+          {selectedLabel}
           <ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
         </Button>
       </PopoverTrigger>
-      <PopoverContent className="w-[--radix-popover-trigger-width] p-0">
+      <PopoverContent className="w-[--radix-popover-trigger-width] p-0" align="start">
         <Command>
           <CommandInput placeholder={searchPlaceholder} />
           <CommandList>
@@ -66,8 +72,9 @@ export function Combobox({
                   key={option.value}
                   value={option.value}
                   onSelect={(currentValue) => {
-                    onChange(currentValue === value ? "" : currentValue)
-                    setOpen(false)
+                    const newValue = currentValue === value ? "" : currentValue;
+                    onChange(newValue);
+                    setOpen(false);
                   }}
                 >
                   <Check

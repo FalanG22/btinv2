@@ -1,3 +1,4 @@
+
 "use client";
 
 import { ScannedArticle } from "@/lib/data";
@@ -36,7 +37,7 @@ export function PrintLabel({ article, children }: PrintLabelProps) {
           <p><strong>Zona:</strong> {article.zoneName}</p>
           <p><strong>Conteo:</strong> {article.countNumber}</p>
           <p><strong>Escaneado:</strong> {format(new Date(article.scannedAt), "dd/MM/yyyy HH:mm")}</p>
-          <p><strong>Usuario:</strong> {article.userId}</p>
+          <p><strong>Usuario:</strong> {article.userName} ({article.userCompany})</p>
           <div className="ean">{article.ean}</div>
         </div>
       </div>

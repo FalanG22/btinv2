@@ -1,0 +1,15 @@
+[Unit]
+Description=InventarioBT - app web (puerto 9002)
+After=network-online.target btscinv-agent.service
+Wants=btscinv-agent.service
+
+[Service]
+WorkingDirectory=%h/btscinv/app
+Environment=PATH=%h/btscinv/node/bin:/usr/local/bin:/usr/bin:/bin
+Environment=NODE_ENV=production
+ExecStart=%h/btscinv/node/bin/npm run start:local
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

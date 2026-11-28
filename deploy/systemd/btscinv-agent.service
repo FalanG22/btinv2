@@ -1,0 +1,15 @@
+[Unit]
+Description=InventarioBT - agente SQL (solo 127.0.0.1:3050)
+After=network-online.target
+
+[Service]
+WorkingDirectory=%h/btscinv/app/sql-agent
+Environment=PATH=%h/btscinv/node/bin:/usr/local/bin:/usr/bin:/bin
+Environment=NODE_ENV=production
+# Agente compilado (tsc -> dist/, lo genera server-update.sh). Antes: npm run local (ts-node).
+ExecStart=%h/btscinv/node/bin/node dist/index.js
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

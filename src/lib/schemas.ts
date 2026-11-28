@@ -1,3 +1,4 @@
+
 import { z } from 'zod';
 
 export const userSchema = z.object({
@@ -5,14 +6,30 @@ export const userSchema = z.object({
   name: z.string().min(3, { message: "El nombre debe tener al menos 3 caracteres." }),
   email: z.string().email({ message: "Por favor, introduce un correo electrónico válido." }),
   password: z.string().optional(),
-  companyId: z.string().min(1, { message: "Por favor, selecciona una empresa." }),
-  role: z.enum(['admin', 'user'], { required_error: "Por favor, selecciona un rol." }),
+  company: z.enum(['BT', 'SC', 'CM'], { required_error: "Por favor, selecciona una empresa." }),
+  role: z.enum(['admin', 'user', 'Etiquetas'], { required_error: "Por favor, selecciona un rol." }),
+}).refine(data => {
+    // La contraseña es requerida solo si no hay un 'id', es decir, si estamos creando un nuevo usuario.
+    if (!data.id) {
+        return data.password && data.password.length >= 6;
+    }
+    return true;
+}, {
+    message: "La contraseña es requerida y debe tener al menos 6 caracteres.",
+    path: ["password"],
 });
+
 
 export const zoneSchema = z.object({
   id: z.string().optional(),
   name: z.string().min(3, { message: "El nombre debe tener al menos 3 caracteres." }),
   description: z.string().min(10, { message: "La descripción debe tener al menos 10 caracteres." }),
+});
+
+export const eanProductSchema = z.object({
+  code: z.string().min(1, { message: "El código EAN no puede estar vacío." }),
+  sku: z.string().min(1, { message: "El SKU no puede estar vacío." }),
+  description: z.string().min(3, { message: "La descripción debe tener al menos 3 caracteres." }),
 });
 
 export const zoneBuilderSchema = z.object({
@@ -56,10 +73,19 @@ export const serialBatchSchema = z.object({
   countNumber: z.number().min(1).max(3),
 });
 
-const productCsvSchema = z.object({
-    code: z.string().min(1),
-    sku: z.string().min(1),
-    description: z.string().min(1),
+// Schema for EAN CSV import
+const eanProductCsvSchema = z.object({
+    code: z.string().min(1, { message: "El campo 'code' no puede estar vacío." }),
+    sku: z.string().min(1, { message: "El campo 'sku' no puede estar vacío." }),
+    description: z.string().min(1, { message: "El campo 'description' no puede estar vacío." }),
 });
+export const eanProductsCsvSchema = z.array(eanProductCsvSchema);
 
-export const productsCsvSchema = z.array(productCsvSchema);
+
+// Schema for Series CSV import
+const seriesProductCsvSchema = z.object({
+    code: z.string().min(1, { message: "El campo 'code' no puede estar vacío." }),
+    sku: z.string().min(1, { message: "El campo 'sku' no puede estar vacío." }),
+    description: z.string().min(1, { message: "El campo 'description' no puede estar vacío." }),
+});
+export const seriesProductsCsvSchema = z.array(seriesProductCsvSchema);

@@ -1,12 +1,14 @@
+
 "use client";
 
 import { useTransition, useState } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import type { z } from "zod";
+import { useAuth, useUser } from "@/auth";
 
 import { createUser, updateUser } from "@/lib/actions";
-import type { User, Company } from "@/lib/data";
+import type { User } from "@/lib/data";
 import { userSchema } from "@/lib/schemas";
 import { useToast } from "@/hooks/use-toast";
 
@@ -41,26 +43,27 @@ import { Loader2, UserPlus, Sparkles, Eye, EyeOff } from "lucide-react";
 type UserDialogProps = {
   user?: User;
   children?: React.ReactNode;
-  companies: Company[];
 };
 
-export function UserDialog({ user, children, companies }: UserDialogProps) {
+export function UserDialog({ user: userProp, children }: UserDialogProps) {
   const [open, setOpen] = useState(false);
   const [isPending, startTransition] = useTransition();
   const [showPassword, setShowPassword] = useState(false);
   const { toast } = useToast();
+  const { user: initiatorUser } = useUser();
+  const auth = useAuth();
 
-  const isEditMode = !!user;
+  const isEditMode = !!userProp;
 
   const form = useForm<z.infer<typeof userSchema>>({
     resolver: zodResolver(userSchema),
     defaultValues: {
-      id: user?.id,
-      name: user?.name || "",
-      email: user?.email || "",
+      id: userProp?.id,
+      name: userProp?.name || "",
+      email: userProp?.email || "",
       password: "",
-      companyId: user?.companyId || companies[0]?.id || "",
-      role: user?.role || "user",
+      company: userProp?.company || undefined,
+      role: userProp?.role || "user",
     },
   });
 
@@ -76,38 +79,62 @@ export function UserDialog({ user, children, companies }: UserDialogProps) {
 
 
   const onSubmit = (values: z.infer<typeof userSchema>) => {
+    if (!initiatorUser) {
+      toast({ title: "Error", description: "Debes iniciar sesión para realizar esta acción.", variant: "destructive" });
+      return;
+    }
     startTransition(async () => {
-      // In a real app, you'd never submit an empty password for a new user.
-      // This is simplified for the demo.
-      if (!isEditMode && !values.password) {
-        toast({ title: "Error", description: "La contraseña es obligatoria para nuevos usuarios.", variant: "destructive" });
-        return;
-      }
-
-      const result = isEditMode
-        ? await updateUser(values)
-        : await createUser(values);
-
-      if (result.error) {
-        toast({ title: "Error", description: result.error, variant: "destructive" });
-      } else {
-        toast({ title: "Éxito", description: result.success });
-        setOpen(false);
-        if (!isEditMode) {
-            form.reset({
-                name: "",
-                email: "",
-                password: "",
-                companyId: companies[0]?.id || "",
-                role: "user"
-            });
+        let result;
+        if (isEditMode && userProp) {
+            result = await updateUser(userProp.id, values, initiatorUser.uid);
+        } else {
+            result = await createUser(values, initiatorUser.uid);
         }
-      }
+        
+        if (result.error) {
+            toast({ title: "Error", description: result.error, variant: "destructive" });
+        } else {
+            toast({ title: "Éxito", description: result.success });
+            setOpen(false);
+            
+            if (!isEditMode) {
+                form.reset({ name: "", email: "", password: "", role: "user" });
+            } else if (auth.currentUser && auth.currentUser.uid === userProp?.id) {
+                // Force a token refresh if the current user is editing their own role.
+                try {
+                    // Sesión local: el perfil se relee de MySQL al recargar.
+                    toast({
+                        title: "Permisos Actualizados",
+                        description: "Tu rol ha sido actualizado. La página se recargará.",
+                    });
+                    // Reload the page to apply the new claims everywhere.
+                    window.location.reload();
+                } catch (e) {
+                    toast({
+                        title: "Error al actualizar permisos",
+                        description: "No se pudo refrescar tu sesión. Por favor, cierra sesión y vuelve a iniciar.",
+                        variant: "destructive",
+                    });
+                }
+            }
+        }
     });
   };
 
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
+    <Dialog open={open} onOpenChange={(isOpen) => {
+        setOpen(isOpen);
+        if (!isOpen) {
+            form.reset({
+              id: userProp?.id,
+              name: userProp?.name || "",
+              email: userProp?.email || "",
+              password: "",
+              company: userProp?.company || undefined,
+              role: userProp?.role || "user",
+            });
+        }
+    }}>
       <DialogTrigger asChild>
         {children || (
           <Button size="sm" className="gap-1">
@@ -145,92 +172,95 @@ export function UserDialog({ user, children, companies }: UserDialogProps) {
                 <FormItem>
                   <FormLabel>Email</FormLabel>
                   <FormControl>
-                    <Input type="email" placeholder="john.doe@example.com" {...field} />
+                    <Input type="email" placeholder="john.doe@example.com" {...field} disabled={isEditMode} />
                   </FormControl>
                   <FormMessage />
                 </FormItem>
               )}
             />
-             <FormField
-                control={form.control}
-                name="password"
-                render={({ field }) => (
-                    <FormItem>
-                        <FormLabel>Contraseña</FormLabel>
-                        <div className="flex gap-2">
-                            <FormControl>
-                               <div className="relative w-full">
-                                <Input
-                                    type={showPassword ? "text" : "password"}
-                                    placeholder={isEditMode ? "Dejar en blanco para mantener" : "Introduce una contraseña"}
-                                    {...field}
-                                />
-                                <Button
-                                    type="button"
-                                    variant="ghost"
-                                    size="icon"
-                                    className="absolute right-1 top-1/2 h-7 w-7 -translate-y-1/2 text-muted-foreground"
-                                    onClick={() => setShowPassword(!showPassword)}
-                                >
-                                    {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+             {(
+                <FormField
+                    control={form.control}
+                    name="password"
+                    render={({ field }) => (
+                        <FormItem>
+                            <FormLabel>{isEditMode ? "Nueva contraseña (opcional, el usuario deberá cambiarla)" : "Contraseña inicial (el usuario deberá cambiarla)"}</FormLabel>
+                            <div className="flex gap-2">
+                                <FormControl>
+                                <div className="relative w-full">
+                                    <Input
+                                        type={showPassword ? "text" : "password"}
+                                        placeholder={isEditMode ? "Dejar vacío para no cambiarla" : "Introduce una contraseña"}
+                                        {...field}
+                                    />
+                                    <Button
+                                        type="button"
+                                        variant="ghost"
+                                        size="icon"
+                                        className="absolute right-1 top-1/2 h-7 w-7 -translate-y-1/2 text-muted-foreground"
+                                        onClick={() => setShowPassword(!showPassword)}
+                                    >
+                                        {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                                    </Button>
+                                </div>
+                                </FormControl>
+                                <Button type="button" variant="outline" onClick={generatePassword} className="shrink-0 gap-1.5">
+                                    <Sparkles className="h-4 w-4" />
+                                    Generar
                                 </Button>
-                               </div>
-                            </FormControl>
-                             <Button type="button" variant="outline" onClick={generatePassword} className="shrink-0 gap-1.5">
-                                <Sparkles className="h-4 w-4" />
-                                Generar
-                            </Button>
-                        </div>
-                        <FormMessage />
-                    </FormItem>
-                )}
+                            </div>
+                            <FormMessage />
+                        </FormItem>
+                    )}
                 />
-            <FormField
-              control={form.control}
-              name="companyId"
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel>Empresa</FormLabel>
-                  <Select onValueChange={field.onChange} defaultValue={field.value}>
-                    <FormControl>
-                      <SelectTrigger>
-                        <SelectValue placeholder="Selecciona una empresa" />
-                      </SelectTrigger>
-                    </FormControl>
-                    <SelectContent>
-                      {companies.map((company) => (
-                        <SelectItem key={company.id} value={company.id}>
-                          {company.name}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
-            <FormField
-              control={form.control}
-              name="role"
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel>Rol</FormLabel>
-                  <Select onValueChange={field.onChange} defaultValue={field.value}>
-                    <FormControl>
-                      <SelectTrigger>
-                        <SelectValue placeholder="Selecciona un rol" />
-                      </SelectTrigger>
-                    </FormControl>
-                    <SelectContent>
-                      <SelectItem value="admin">Admin</SelectItem>
-                      <SelectItem value="user">Usuario</SelectItem>
-                    </SelectContent>
-                  </Select>
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
-            <DialogFooter>
+            )}
+            <div className="grid grid-cols-2 gap-4">
+              <FormField
+                control={form.control}
+                name="company"
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>Empresa</FormLabel>
+                    <Select onValueChange={field.onChange} defaultValue={field.value}>
+                      <FormControl>
+                        <SelectTrigger>
+                          <SelectValue placeholder="Selecciona..." />
+                        </SelectTrigger>
+                      </FormControl>
+                      <SelectContent>
+                        <SelectItem value="BT">BT</SelectItem>
+                        <SelectItem value="SC">SC</SelectItem>
+                        <SelectItem value="CM">CM</SelectItem>
+                      </SelectContent>
+                    </Select>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
+              <FormField
+                control={form.control}
+                name="role"
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>Rol</FormLabel>
+                    <Select onValueChange={field.onChange} defaultValue={field.value}>
+                      <FormControl>
+                        <SelectTrigger>
+                          <SelectValue placeholder="Selecciona un rol" />
+                        </SelectTrigger>
+                      </FormControl>
+                      <SelectContent>
+                        <SelectItem value="admin">Admin</SelectItem>
+                        <SelectItem value="user">Usuario</SelectItem>
+                        <SelectItem value="Etiquetas">Etiquetas</SelectItem>
+                      </SelectContent>
+                    </Select>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
+            </div>
+            <DialogFooter className="pt-4">
               <Button type="submit" disabled={isPending}>
                 {isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
                 {isEditMode ? "Guardar Cambios" : "Crear Usuario"}

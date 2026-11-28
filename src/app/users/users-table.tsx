@@ -1,9 +1,10 @@
+
 "use client";
 
 import { useTransition } from "react";
-import { deleteUser } from "@/lib/actions";
-import type { User, Company } from "@/lib/data";
+import type { User } from "@/lib/data";
 import { useToast } from "@/hooks/use-toast";
+import { deleteUser } from "@/lib/actions";
 
 import {
   AlertDialog,
@@ -29,25 +30,47 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Badge } from "@/components/ui/badge";
 import { MoreHorizontal, Pencil, Trash2 } from "lucide-react";
 import { UserDialog } from "./user-dialog";
+import { Skeleton } from "@/components/ui/skeleton";
+import { useUser } from "@/auth";
+import { cn } from "@/lib/utils";
 
-export function UsersTable({ data, companies }: { data: User[], companies: Company[] }) {
+const companyColors: Record<User["company"], string> = {
+    BT: "bg-black text-white hover:bg-gray-800",
+    SC: "bg-violet-600 text-white hover:bg-violet-700",
+    CM: "bg-yellow-400 text-black hover:bg-yellow-500",
+};
+
+export function UsersTable({ data, isLoading }: { data: User[], isLoading: boolean}) {
   const [isPending, startTransition] = useTransition();
   const { toast } = useToast();
+  const { user: initiatorUser } = useUser();
 
   const handleDelete = (userId: string, userName: string) => {
+    if (!initiatorUser) {
+      toast({ title: "Error", description: "Debes iniciar sesión para realizar esta acción.", variant: "destructive" });
+      return;
+    }
     startTransition(async () => {
-      const result = await deleteUser(userId);
+      const result = await deleteUser(userId, initiatorUser.uid);
       if (result.error) {
         toast({ title: "Error", description: result.error, variant: "destructive" });
       } else {
-        toast({ title: "Éxito", description: result.success });
+        toast({ title: "Éxito", description: `El usuario "${userName}" ha sido eliminado.` });
       }
     });
   };
 
-  const getCompanyName = (companyId: string) => {
-    return companies.find(c => c.id === companyId)?.name || "Empresa Desconocida";
-  }
+  const TableSkeleton = () => (
+     Array.from({ length: 3 }).map((_, index) => (
+        <TableRow key={`skeleton-${index}`}>
+            <TableCell><Skeleton className="h-5 w-24" /></TableCell>
+            <TableCell><Skeleton className="h-5 w-40" /></TableCell>
+            <TableCell><Skeleton className="h-6 w-12" /></TableCell>
+            <TableCell><Skeleton className="h-6 w-16 rounded-full" /></TableCell>
+            <TableCell><Skeleton className="h-8 w-8" /></TableCell>
+        </TableRow>
+     ))
+  );
 
   return (
     <Card>
@@ -59,26 +82,30 @@ export function UsersTable({ data, companies }: { data: User[], companies: Compa
         <Table>
           <TableHeader>
             <TableRow>
-              <TableHead>Nombre</TableHead>
-              <TableHead>Email</TableHead>
-              <TableHead>Empresa</TableHead>
-              <TableHead>Rol</TableHead>
+              <TableHead className="text-xs">Nombre</TableHead>
+              <TableHead className="text-xs">Email</TableHead>
+              <TableHead className="text-xs">Empresa</TableHead>
+              <TableHead className="text-xs">Rol</TableHead>
               <TableHead>
                 <span className="sr-only">Acciones</span>
               </TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
-            {data.length > 0 ? (
+            {isLoading ? (
+                <TableSkeleton />
+            ) : data && data.length > 0 ? (
               data.map((user) => (
                 <TableRow key={user.id}>
-                  <TableCell className="font-medium">{user.name}</TableCell>
-                  <TableCell>{user.email}</TableCell>
-                  <TableCell>{getCompanyName(user.companyId)}</TableCell>
-                  <TableCell>
-                    <Badge variant={user.role === 'admin' ? 'destructive' : 'secondary'}>{user.role}</Badge>
+                  <TableCell className="font-medium text-xs py-2 px-4">{user.name}</TableCell>
+                  <TableCell className="text-xs py-2 px-4">{user.email}</TableCell>
+                  <TableCell className="text-xs py-2 px-4">
+                    <Badge className={cn("border-transparent", user.company ? companyColors[user.company] : '')}>{user.company}</Badge>
                   </TableCell>
-                  <TableCell>
+                  <TableCell className="py-2 px-4">
+                    <Badge variant={user.role === 'admin' ? 'destructive' : (user.role === 'Etiquetas' ? 'outline' : 'secondary')}>{user.role}</Badge>
+                  </TableCell>
+                  <TableCell className="py-2 px-4">
                     <AlertDialog>
                       <DropdownMenu>
                         <DropdownMenuTrigger asChild>
@@ -89,14 +116,14 @@ export function UsersTable({ data, companies }: { data: User[], companies: Compa
                         </DropdownMenuTrigger>
                         <DropdownMenuContent align="end">
                           <DropdownMenuLabel>Acciones</DropdownMenuLabel>
-                          <UserDialog user={user} companies={companies}>
+                          <UserDialog user={user}>
                              <DropdownMenuItem onSelect={(e) => e.preventDefault()}>
                                 <Pencil className="mr-2 h-4 w-4" />
                                 Editar
                             </DropdownMenuItem>
                           </UserDialog>
                           <AlertDialogTrigger asChild>
-                            <DropdownMenuItem className="text-destructive">
+                            <DropdownMenuItem className="text-destructive" disabled={user.id === initiatorUser?.uid}>
                                 <Trash2 className="mr-2 h-4 w-4" />
                                 Eliminar
                             </DropdownMenuItem>

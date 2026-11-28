@@ -1,3 +1,4 @@
+
 import type {Config} from 'tailwindcss';
 
 export default {
@@ -64,7 +65,15 @@ export default {
           'accent-foreground': 'hsl(var(--sidebar-accent-foreground))',
           border: 'hsl(var(--sidebar-border))',
           ring: 'hsl(var(--sidebar-ring))',
+          'bg-sc': '#312e81', // Darker violet for SC
+          'bg-bt': '#111827', // Darker gray/black for BT
+          'bg-cm': '#d97706', // Darker yellow/orange for CM
         },
+        'mobile-header': {
+          'bg-sc': '#4f46e5', // Lighter violet for SC mobile header
+          'bg-bt': '#374151', // Lighter gray for BT mobile header
+          'bg-cm': '#f59e0b', // Lighter yellow/orange for CM mobile header
+        }
       },
       borderRadius: {
         lg: 'var(--radius)',
@@ -88,10 +97,26 @@ export default {
             height: '0',
           },
         },
+        'flash-green': {
+          '0%, 100%': { backgroundColor: 'transparent' },
+          '50%': { backgroundColor: 'rgba(74, 222, 128, 0.4)' },
+        },
+        'pulse-and-glow': {
+          '0%, 100%': {
+            transform: 'scale(1)',
+            boxShadow: '0 0 0 0 hsla(var(--primary), 0.7)',
+          },
+          '50%': {
+            transform: 'scale(1.05)',
+            boxShadow: '0 0 20px 10px hsla(var(--primary), 0)',
+          },
+        },
       },
       animation: {
         'accordion-down': 'accordion-down 0.2s ease-out',
         'accordion-up': 'accordion-up 0.2s ease-out',
+        'flash-green': 'flash-green 1s ease-out infinite',
+        'pulse-and-glow': 'pulse-and-glow 2s infinite ease-in-out',
       },
     },
   },
