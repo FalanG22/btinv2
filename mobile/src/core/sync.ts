@@ -16,6 +16,13 @@ export type MasterSyncResult = { added: number; deleted: number; pages: number; 
  * Si el servidor cambió de "generación" (por ejemplo, borró todo un tipo), baja el maestro completo de nuevo.
  */
 export async function syncMaster(api: Api, store: Store, opts: { pageSize?: number; retryDelays?: number[]; onProgress?: (p: MasterProgress) => void } = {}): Promise<MasterSyncResult> {
+  // Hasta la 0.3.5 se aplicaban bajas viejas que borraban códigos vigentes: una única recarga completa lo corrige.
+  if ((await store.getMeta('master.format')) !== '2') {
+    await store.clearProducts();
+    await store.setMeta(META_CURSOR, '');
+    await store.setMeta(META_DELETED, '0');
+    await store.setMeta('master.format', '2');
+  }
   let cursor = await store.getMeta(META_CURSOR);
   let deletedSeq = Number((await store.getMeta(META_DELETED)) ?? 0);
   const knownGen = await store.getMeta(META_GEN);

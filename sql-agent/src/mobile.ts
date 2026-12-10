@@ -47,8 +47,32 @@ export function registerMobileRoutes(app: express.Express) {
             const last = rows[rows.length - 1];
             const nextCursor = last ? `${fix(last.ts)}|${last.code}` : cursor || null;
 
-            const [deleted]: any = await pool.query(
-                'SELECT seq, code FROM products_deleted WHERE seq > ? ORDER BY seq LIMIT ?', [delSince, MAX_CHANGES]);
+            // Bajas. Ojo: REPLACE INTO y "Actualizar maestro" borran y vuelven a insertar, y el trigger registra
+            // esas filas como bajas aunque el código siga existiendo. Solo se mandan los códigos que hoy NO están
+            // en products; si no, la colectora borraría códigos vigentes.
+            let deleted: { code: string }[] = [];
+            let deletedSeq = delSince;
+            let deletedMore = false;
+            if (!cursor && delSince === 0) {
+                // Carga completa desde cero: no hace falta ninguna baja anterior, se arranca desde la última.
+                const [[mx]]: any = await pool.query('SELECT COALESCE(MAX(seq), 0) AS s FROM products_deleted');
+                deletedSeq = Number(mx.s);
+            } else {
+                const [raw]: any = await pool.query(
+                    'SELECT seq, code FROM products_deleted WHERE seq > ? ORDER BY seq LIMIT ?', [delSince, MAX_CHANGES]);
+                if (raw.length) {
+                    deletedSeq = Number(raw[raw.length - 1].seq);
+                    deletedMore = raw.length === MAX_CHANGES;
+                    const codes: string[] = [...new Set<string>(raw.map((d: any) => String(d.code)))];
+                    const alive = new Set<string>();
+                    for (let i = 0; i < codes.length; i += 5000) {
+                        const part = codes.slice(i, i + 5000);
+                        const [ex]: any = await pool.query('SELECT code FROM products WHERE code IN (?)', [part]);
+                        for (const r of ex) alive.add(String(r.code));
+                    }
+                    deleted = codes.filter(c => !alive.has(c)).map(code => ({ code }));
+                }
+            }
 
             // Cuántas filas faltan bajar desde el cursor pedido (para el porcentaje de la app). Solo si se pide.
             let remaining: number | undefined;
@@ -64,9 +88,9 @@ export function registerMobileRoutes(app: express.Express) {
                 generation: Number(meta?.generation ?? 1),
                 items: rows.map(r => ({ code: r.code, sku: r.sku, description: r.description, type: r.type })),
                 cursor: nextCursor,
-                more: rows.length === limit,
-                deleted: deleted.map((d: any) => d.code),
-                deletedSeq: deleted.length ? Number(deleted[deleted.length - 1].seq) : delSince,
+                more: rows.length === limit || deletedMore,
+                deleted: deleted.map(d => d.code),
+                deletedSeq,
             });
         } catch (e: any) {
             res.status(500).json({ message: `Error al obtener cambios del maestro: ${e.message}` });

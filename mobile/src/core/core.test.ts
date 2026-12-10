@@ -59,6 +59,7 @@ describe('syncMaster', () => {
     await store.upsertProducts([P('0', 'A')]);
     await store.setMeta('master.cursor', 'c0');
     await store.setMeta('master.generation', '1');
+    await store.setMeta('master.format', '2');
     let call = 0; const prog: any[] = [];
     const api = fakeApi({
       changes: async () => {
@@ -72,6 +73,19 @@ describe('syncMaster', () => {
     const r = await syncMaster(api, store, { retryDelays: [1], onProgress: p => prog.push(p) });
     expect(r.added).toBe(2);
     expect(prog[prog.length - 1]).toEqual({ added: 3, total: 3, pct: 100 });
+  });
+
+  it('una sola vez: recarga completa del maestro guardado con el formato viejo', async () => {
+    const store = new MemoryStore();
+    await store.upsertProducts([P('viejo', 'X')]);
+    await store.setMeta('master.cursor', 'c9');
+    const seen: any[] = [];
+    const api = fakeApi({ changes: async p => { seen.push(p); return { generation: 1, items: [P('a', 'Y')], cursor: 'a1', more: false, deleted: [], deletedSeq: 7 }; } });
+    await syncMaster(api, store);
+    expect(seen[0].cursor).toBeFalsy();
+    expect(await store.countProducts()).toBe(1);
+    await syncMaster(api, store);
+    expect(seen[1].cursor).toBe('a1');
   });
 
   it('cambio de generación: borra lo local y baja todo de nuevo', async () => {
