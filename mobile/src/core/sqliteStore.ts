@@ -61,7 +61,11 @@ export class SqliteStore implements Store {
         values: part.flatMap(p => [p.code, p.sku, p.description ?? '', p.type]),
       });
     }
-    await this.db.executeSet(set, true); // una transacción por página
+    // Transacciones de ~2000 filas con una pausa entre cada una: la pantalla sigue respondiendo mientras guarda.
+    for (let i = 0; i < set.length; i += 10) {
+      await this.db.executeSet(set.slice(i, i + 10), true);
+      await new Promise(r => setTimeout(r, 0));
+    }
   }
   async deleteProducts(codes: string[]) {
     if (!codes.length) return;

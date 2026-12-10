@@ -9,6 +9,7 @@ import * as S from '../settings';
 import { Scan } from './Scan';
 import { Lookup } from './Lookup';
 import { onCameraOverlay } from '../scanner';
+import { KeepAwake } from '@capacitor-community/keep-awake';
 
 export type Env = { store: Store; api: Api; server: string; session: Session };
 type Screen = 'home' | 'series' | 'ean' | 'mp' | 'lookup' | 'pending' | 'master' | 'settings';
@@ -65,10 +66,14 @@ export function App() {
       if (!(msg ?? '').startsWith('Sin conexión') && (forceMaster || Date.now() - lastMaster.current > 3 * 60_000)) {
         setStatus(s => ({ ...s, phase: 'Actualizando maestro…' }));
         let lastUi = 0;
-        await syncMaster(a, store, {
-          // La pantalla se refresca como mucho 4 veces por segundo.
-          onProgress: p => { if (Date.now() - lastUi < 250) return; lastUi = Date.now(); setStatus(s => ({ ...s, progress: p })); },
-        });
+        // Pantalla encendida mientras baja el maestro: si el equipo se bloquea, Android corta la red.
+        await KeepAwake.keepAwake().catch(() => {});
+        try {
+          await syncMaster(a, store, {
+            // La pantalla se refresca como mucho 4 veces por segundo.
+            onProgress: p => { if (Date.now() - lastUi < 250) return; lastUi = Date.now(); setStatus(s => ({ ...s, progress: p })); },
+          });
+        } finally { await KeepAwake.allowSleep().catch(() => {}); }
         lastMaster.current = Date.now();
         await sendHeartbeat(server, sessionRef.current.token, {
           appVersion: S.APP_VERSION,
@@ -79,7 +84,9 @@ export function App() {
       }
       await refreshStatus({ msg, busy: false, progress: null, phase: null });
     } catch (e: any) {
-      if (!(e instanceof AuthError)) await refreshStatus({ msg: 'Sin conexión con el servidor.', busy: false, progress: null, phase: null });
+      // Se muestra el motivo real; lo descargado hasta acá queda guardado y la próxima sincronización sigue desde ahí.
+      const net = e instanceof TypeError || /network|failed to fetch|timeout|timed out|connect|unreachable|host/i.test(String(e?.message));
+      if (!(e instanceof AuthError)) await refreshStatus({ msg: net ? 'Sin conexión con el servidor. Se retoma donde quedó.' : `Error al sincronizar: ${e?.message ?? e}`, busy: false, progress: null, phase: null });
       else setStatus(s => ({ ...s, busy: false, progress: null, phase: null }));
     } finally { busy.current = false; }
   }, [store, api, refreshStatus, server]);

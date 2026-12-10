@@ -48,9 +48,30 @@ describe('syncMaster', () => {
         throw new Error('sin red');
       },
     });
-    await expect(syncMaster(api, store)).rejects.toThrow('sin red');
+    await expect(syncMaster(api, store, { retryDelays: [1, 1] })).rejects.toThrow('sin red');
+    expect(call).toBe(4); // 1 página buena + 3 intentos de la siguiente
     expect(await store.getMeta('master.cursor')).toBe('c1');
     expect(await store.countProducts()).toBe(1);
+  });
+
+  it('un corte momentáneo se reintenta y el avance cuenta lo que ya había', async () => {
+    const store = new MemoryStore();
+    await store.upsertProducts([P('0', 'A')]);
+    await store.setMeta('master.cursor', 'c0');
+    await store.setMeta('master.generation', '1');
+    let call = 0; const prog: any[] = [];
+    const api = fakeApi({
+      changes: async () => {
+        call++;
+        if (call === 2) throw new Error('corte');
+        return call === 1
+          ? { generation: 1, items: [P('1', 'A')], cursor: 'c1', more: true, deleted: [], deletedSeq: 0, remaining: 2 }
+          : { generation: 1, items: [P('2', 'A')], cursor: 'c2', more: false, deleted: [], deletedSeq: 0 };
+      },
+    });
+    const r = await syncMaster(api, store, { retryDelays: [1], onProgress: p => prog.push(p) });
+    expect(r.added).toBe(2);
+    expect(prog[prog.length - 1]).toEqual({ added: 3, total: 3, pct: 100 });
   });
 
   it('cambio de generación: borra lo local y baja todo de nuevo', async () => {

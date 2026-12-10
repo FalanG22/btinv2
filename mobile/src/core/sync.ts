@@ -15,32 +15,46 @@ export type MasterSyncResult = { added: number; deleted: number; pages: number; 
  * Guarda el cursor después de cada página: si se corta la red, la próxima vez sigue donde quedó.
  * Si el servidor cambió de "generación" (por ejemplo, borró todo un tipo), baja el maestro completo de nuevo.
  */
-export async function syncMaster(api: Api, store: Store, opts: { pageSize?: number; onProgress?: (p: MasterProgress) => void } = {}): Promise<MasterSyncResult> {
+export async function syncMaster(api: Api, store: Store, opts: { pageSize?: number; retryDelays?: number[]; onProgress?: (p: MasterProgress) => void } = {}): Promise<MasterSyncResult> {
   let cursor = await store.getMeta(META_CURSOR);
   let deletedSeq = Number((await store.getMeta(META_DELETED)) ?? 0);
   const knownGen = await store.getMeta(META_GEN);
   const res: MasterSyncResult = { added: 0, deleted: 0, pages: 0, reset: false };
   let total: number | null = null; // filas a bajar (si el servidor lo informa)
+  // Al retomar una descarga cortada, el avance cuenta lo que ya estaba en el equipo.
+  let base0 = cursor ? await store.countProducts() : 0;
+  const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
+  // Reintenta cortes momentáneos (pantalla bloqueada, Wi‑Fi que cambia de antena) antes de rendirse.
+  const fetchPage = async (args: Parameters<Api['changes']>[0]) => {
+    for (let i = 0; ; i++) {
+      try { return await api.changes(args); }
+      catch (e: any) {
+        const delays = opts.retryDelays ?? [1000, 3000, 6000, 10000];
+        if (i >= delays.length || e?.name === 'AuthError' || /Sesi[oó]n/.test(String(e?.message))) throw e;
+        await sleep(delays[i]);
+      }
+    }
+  };
 
   // Mientras se guarda una página en SQLite ya se pide la siguiente (el cursor viene en la respuesta anterior).
-  const pageSize = opts.pageSize ?? 20000;
+  const pageSize = opts.pageSize ?? 10000;
   let next: Promise<Awaited<ReturnType<Api['changes']>>> | null = null;
   for (;;) {
     const first = res.pages === 0;
-    const page = await (next ?? api.changes({ cursor, deletedSince: deletedSeq, limit: pageSize, withRemaining: first }));
+    const page = await (next ?? fetchPage({ cursor, deletedSince: deletedSeq, limit: pageSize, withRemaining: first }));
     next = null;
-    if (first && typeof page.remaining === 'number') total = page.remaining;
+    if (first && typeof page.remaining === 'number') total = base0 + page.remaining;
     if (knownGen !== null && String(page.generation) !== knownGen && !res.reset) {
       // Otra generación: se descarta lo local y se vuelve a empezar desde cero.
       await store.clearProducts();
       await store.setMeta(META_CURSOR, '');
       await store.setMeta(META_DELETED, '0');
       await store.setMeta(META_GEN, String(page.generation));
-      cursor = null; deletedSeq = 0; res.reset = true; total = null;
+      cursor = null; deletedSeq = 0; res.reset = true; total = null; base0 = 0;
       continue;
     }
     cursor = page.cursor; deletedSeq = page.deletedSeq;
-    if (page.more) next = api.changes({ cursor, deletedSince: deletedSeq, limit: pageSize, withRemaining: false });
+    if (page.more) next = fetchPage({ cursor, deletedSince: deletedSeq, limit: pageSize, withRemaining: false });
     next?.catch(() => {}); // si falla, el error se propaga cuando se espere en la próxima vuelta
     try {
       if (page.items.length) await store.upsertProducts(page.items);
@@ -50,7 +64,8 @@ export async function syncMaster(api: Api, store: Store, opts: { pageSize?: numb
     await store.setMeta(META_CURSOR, cursor ?? '');
     await store.setMeta(META_DELETED, String(deletedSeq));
     await store.setMeta(META_GEN, String(page.generation));
-    opts.onProgress?.({ added: res.added, total, pct: total && total > 0 ? Math.min(100, Math.floor((res.added / total) * 100)) : null });
+    const have = base0 + res.added;
+    opts.onProgress?.({ added: have, total, pct: total && total > 0 ? Math.min(100, Math.floor((have / total) * 100)) : null });
     if (!page.more) break;
   }
   await store.setMeta(META_AT, new Date().toISOString());
