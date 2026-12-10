@@ -8,6 +8,7 @@ import type { Api, Store } from '../core/types';
 import * as S from '../settings';
 import { Scan } from './Scan';
 import { Lookup } from './Lookup';
+import { onCameraOverlay } from '../scanner';
 
 export type Env = { store: Store; api: Api; server: string; session: Session };
 type Screen = 'home' | 'series' | 'ean' | 'mp' | 'lookup' | 'pending' | 'master' | 'settings';
@@ -107,6 +108,7 @@ export function App() {
       {screen === 'pending' && <Pending store={store} onBack={back} />}
       {screen === 'master' && <Master env={env} status={status} onBack={back} onSync={() => syncNow(true)} />}
       {screen === 'settings' && <Settings server={server} onSaved={setServer} onBack={back} />}
+      <CameraOverlay />
     </div>
   );
 }
@@ -251,5 +253,19 @@ function Settings({ server, onSaved, onBack }: { server: string; onSaved: (s: st
         <div className="muted">Versión {S.APP_VERSION}. La app solo puede usar HTTP hacia 192.168.171.185 (ver network_security_config.xml).</div>
       </main>
     </>
+  );
+}
+
+function CameraOverlay() {
+  const [open, setOpen] = useState(false);
+  const cancelRef = useRef<() => void>(() => {});
+  useEffect(() => onCameraOverlay((o, c) => { cancelRef.current = c; setOpen(o); }), []);
+  if (!open) return null;
+  return (
+    <div className="cam-overlay">
+      <div className="cam-top">Apuntá al código QR o de barras</div>
+      <div className="cam-frame" />
+      <button className="btn cam-cancel" onClick={() => cancelRef.current()}>Cancelar</button>
+    </div>
   );
 }

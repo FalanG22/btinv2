@@ -68,3 +68,11 @@ ul.list li { background: var(--card); border-radius: 12px; padding: 10px 12px; d
 .banner { display: flex; gap: 12px; border-radius: 14px; padding: 12px; }
 .banner.warn { background: #fff1d6; color: #6b3f00; } .banner p { margin: 4px 0 10px; font-size: 14px; }
 .btn.danger { background: #b42318; color: #fff; }
+
+/* Vista previa de cámara: el WebView se vuelve transparente para ver el preview nativo detrás */
+html.cam-active, html.cam-active body, html.cam-active #root, html.cam-active .app { background: transparent !important; }
+html.cam-active .app > :not(.cam-overlay) { visibility: hidden; }
+.cam-overlay { position: fixed; inset: 0; z-index: 1000; display: flex; flex-direction: column; align-items: center; justify-content: space-between; padding: calc(env(safe-area-inset-top, 0px) + 24px) 16px 32px; background: transparent; }
+.cam-top { background: rgba(0,0,0,.65); color: #fff; padding: 10px 16px; border-radius: 999px; font-weight: 600; }
+.cam-frame { width: 72vw; height: 72vw; max-width: 340px; max-height: 340px; border: 3px solid #fff; border-radius: 20px; box-shadow: 0 0 0 9999px rgba(0,0,0,.35); }
+.cam-cancel { background: #b42318; color: #fff; min-width: 60%; }
