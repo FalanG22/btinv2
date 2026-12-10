@@ -76,3 +76,8 @@ html.cam-active .app > :not(.cam-overlay) { visibility: hidden; }
 .cam-top { background: rgba(0,0,0,.65); color: #fff; padding: 10px 16px; border-radius: 999px; font-weight: 600; }
 .cam-frame { width: 72vw; height: 72vw; max-width: 340px; max-height: 340px; border: 3px solid #fff; border-radius: 20px; box-shadow: 0 0 0 9999px rgba(0,0,0,.35); }
 .cam-cancel { background: #b42318; color: #fff; min-width: 60%; }
+.cam-overlay.cam-error { background: #101828; }
+.cam-overlay.cam-error .cam-top { background: #b42318; }
+.cam-overlay.cam-error .cam-frame { visibility: hidden; }
+.cam-overlay { background: #101828; }
+html.cam-active .cam-overlay { background: transparent; }

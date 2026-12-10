@@ -258,14 +258,16 @@ function Settings({ server, onSaved, onBack }: { server: string; onSaved: (s: st
 
 function CameraOverlay() {
   const [open, setOpen] = useState(false);
+  const [msg, setMsg] = useState('');
   const cancelRef = useRef<() => void>(() => {});
-  useEffect(() => onCameraOverlay((o, c) => { cancelRef.current = c; setOpen(o); }), []);
+  useEffect(() => onCameraOverlay((o, c, m) => { cancelRef.current = c; setOpen(o); if (m) setMsg(m); }), []);
   if (!open) return null;
+  const error = msg.startsWith('Error');
   return (
-    <div className="cam-overlay">
-      <div className="cam-top">Apuntá al código QR o de barras</div>
+    <div className={`cam-overlay${error ? ' cam-error' : ''}`}>
+      <div className="cam-top">{msg}</div>
       <div className="cam-frame" />
-      <button className="btn cam-cancel" onClick={() => cancelRef.current()}>Cancelar</button>
+      <button className="btn cam-cancel" onClick={() => cancelRef.current()}>{error ? 'Cerrar' : 'Cancelar'}</button>
     </div>
   );
 }

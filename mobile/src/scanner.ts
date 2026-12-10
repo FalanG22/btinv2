@@ -47,45 +47,54 @@ export async function openAppSettings() { try { await (await mlkit()).openSettin
  * Cámara (ML Kit, sin internet). Devuelve el texto leído o null si se canceló.
  * Usa el lector de Google (Play Services): si el módulo falta, lo instala una vez.
  */
-type CamListener = (open: boolean, cancel: () => void) => void;
-
+type CamListener = (open: boolean, cancel: () => void, msg?: string) => void;
 let camListener: CamListener | null = null;
 export function onCameraOverlay(fn: CamListener) { camListener = fn; return () => { if (camListener === fn) camListener = null; }; }
+const withTimeout = <T,>(p: Promise<T>, ms: number, what: string) =>
+  Promise.race([p, new Promise<T>((_, rej) => setTimeout(() => rej(new Error(`${what}: no respondió en ${ms / 1000}s`)), ms))]);
 
-/** Abre la vista previa de la cámara dentro de la app (CameraX) y devuelve el primer código leído, o null si se cancela. */
+/** Abre la vista previa de la cámara dentro de la app (CameraX) y devuelve el primer código leído, o null si se cancela.
+ *  El panel se muestra de inmediato y cualquier falla queda escrita en él. */
 export async function scanWithCamera(): Promise<string | null> {
-  const scanner = await mlkit();
-  let state = await cameraState();
-  if (state === 'prompt') state = await askCameraPermission();
-  if (state === 'denied') throw new Error('La cámara no tiene permiso. Habilitalo en Ajustes de la app.');
   const root = document.documentElement;
-  return new Promise<string | null>(async (resolve, reject) => {
+  return new Promise<string | null>(async (resolve) => {
     let done = false;
+    let scanner: any = null;
     const handles: { remove: () => Promise<void> }[] = [];
-    const finish = async (value: string | null, err?: Error) => {
+    const close = async (value: string | null) => {
       if (done) return;
       done = true;
       root.classList.remove('cam-active');
       camListener?.(false, () => {});
       for (const h of handles) { try { await h.remove(); } catch {} }
-      try { await scanner.stopScan(); } catch {}
-      err ? reject(err) : resolve(value);
+      try { await scanner?.stopScan(); } catch {}
+      resolve(value);
     };
+    const fail = (e: any) => {
+      root.classList.remove('cam-active');
+      camListener?.(true, () => close(null), 'Error: ' + (e?.message ?? e));
+      try { scanner?.stopScan(); } catch {}
+    };
+    camListener?.(true, () => close(null), 'Abriendo cámara…');
     try {
+      if (!Capacitor.isNativePlatform()) throw new Error('Solo disponible en la app instalada');
+      scanner = await withTimeout(mlkit(), 5000, 'Cargar lector');
+      let state = await withTimeout(cameraState(), 5000, 'Consultar permiso');
+      if (state === 'prompt') state = await withTimeout(askCameraPermission(), 60000, 'Pedir permiso');
+      if (state === 'denied') throw new Error('La cámara no tiene permiso. Habilitalo en Ajustes de la app.');
       handles.push(await scanner.addListener('barcodesScanned', (e: any) => {
         const v = e.barcodes?.[0]?.rawValue;
-        if (v) finish(v);
+        if (v) close(v);
       }));
-      handles.push(await scanner.addListener('scanError', (e: any) => finish(null, new Error(e?.message || 'Error de cámara'))));
+      handles.push(await scanner.addListener('scanError', (e: any) => fail(e)));
       root.classList.add('cam-active');
-      camListener?.(true, () => finish(null));
-      await scanner.startScan({ lensFacing: LensFacing.Back });
+      camListener?.(true, () => close(null), 'Apuntá al código QR o de barras');
+      await withTimeout(scanner.startScan({ lensFacing: LensFacing.Back }), 10000, 'Iniciar cámara');
     } catch (e: any) {
-      finish(null, new Error('No se pudo abrir la cámara: ' + (e?.message ?? e)));
+      fail(e);
     }
   });
 }
-
 
 let audio: AudioContext | null = null;
 /** Pitido corto (ok) o largo y grave (error), más vibración. */
