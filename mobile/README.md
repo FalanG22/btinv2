@@ -46,3 +46,10 @@ Plan completo: ver el documento "Plan: APK de escaneo para colectoras (Capacitor
 ## Publicar una versión firmada
 
 `.\gradlew.bat assembleRelease "-PappVersionCode=2" "-PappVersionName=0.2.0"` (las comillas dobles son necesarias en gradlew.bat) con `android/keystore.properties` presente. Subir siempre `appVersionCode`. Luego copiar el APK a `~/btscinv/apk/btscinv-colectora.apk` en el servidor y actualizar `latest.json` (ver `SERVIDOR.md`).
+
+## Novedades 0.2.0
+
+- Menú principal con íconos y colores, y barra de progreso con porcentaje al actualizar el maestro (el porcentaje necesita el agente nuevo; con el viejo se ve el avance sin porcentaje).
+- Permiso de cámara: se pide solo al entrar a leer; si está denegado, aparece un aviso con botones "Permitir" y "Ajustes". El `AndroidManifest.xml` ahora declara `CAMERA` (sin eso Android nunca mostraba el diálogo).
+- La app ya no queda debajo de la barra de estado (`adjustMarginsForEdgeToEdge: 'force'`).
+- Guardado del maestro por sentencias de 200 filas: mucho más rápido en el celular.

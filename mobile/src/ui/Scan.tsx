@@ -4,6 +4,9 @@ import type { Scan as ScanRow, ScanKind } from '../core/types';
 import { readSerial, identifyEan, buildEanScan, buildSerialScan, parseQuantity, BIG_QUANTITY, type ScanContext } from '../core/scan';
 import { startHardwareScanner, scanWithCamera, softTrigger, feedback } from '../scanner';
 import { syncSessionReads, voidScan, correctQuantity } from '../core/sync';
+import { Camera as CameraIcon, Radio } from 'lucide-react';
+import { Header } from './Header';
+import { CameraBanner, useCameraPermission } from './CameraGate';
 import * as S from '../settings';
 
 const TITLE: Record<ScanKind, string> = { series: 'Escanear series', ean: 'Escanear EAN', mp: 'Escanear MP' };
@@ -24,13 +27,13 @@ export function Scan({ env, kind, onBack, onChange }: { env: Env; kind: ScanKind
   if (!ctx) {
     return (
       <>
-        <header><button onClick={onBack}>←</button><h1>{TITLE[kind]}</h1></header>
+        <Header title={TITLE[kind]} subtitle="Elegí zona y conteo" onBack={onBack} />
         <main>
           <select value={zoneId} onChange={e => setZoneId(e.target.value)}>
             <option value="">Elegí la zona…</option>
             {zones.map(z => <option key={z.id} value={z.id}>{z.name}</option>)}
           </select>
-          <div className="row">{[1, 2, 3].map(n => (
+          <div className="seg">{[1, 2, 3].map(n => (
             <button key={n} className={`btn ${count === n ? '' : 'secondary'}`} onClick={() => setCount(n)}>Conteo {n}</button>))}</div>
           <button className="btn" disabled={!zoneId || !count} onClick={async () => setCtx({ zoneId, count: count!, sessionId: await S.sessionIdFor(kind, zoneId, count!) })}>Empezar</button>
           {zones.length === 0 && <div className="err-text">No hay zonas guardadas. Conectate al servidor para bajarlas.</div>}
@@ -52,6 +55,7 @@ function Reader({ env, kind, ctx, zoneName, onBack, onChange }: { env: Env; kind
   const [editQty, setEditQty] = useState('');
   const [busy, setBusy] = useState(false);
   const [text, setText] = useState('');
+  const cam = useCameraPermission(); // pide el permiso de cámara al entrar
   const input = useRef<HTMLInputElement>(null);
   const chain = useRef<Promise<void>>(Promise.resolve());
   const pendingRef = useRef(pendingEan); pendingRef.current = pendingEan;
@@ -123,8 +127,9 @@ function Reader({ env, kind, ctx, zoneName, onBack, onChange }: { env: Env; kind
 
   return (
     <>
-      <header><button onClick={onBack}>←</button><h1>{TITLE[kind]} · {zoneName} · C{ctx.count}</h1></header>
+      <Header title={TITLE[kind]} subtitle={`${zoneName} · Conteo ${ctx.count}`} onBack={onBack} />
       <main>
+        <CameraBanner state={cam.state} onAsk={cam.ask} />
         <div className={`result ${result ? (result.ok ? 'ok' : 'err') : 'idle'}`}>
           {result ? <>{result.title}{result.sub && <small>{result.sub}</small>}</> : 'Apuntá y apretá el gatillo'}
         </div>
@@ -167,8 +172,8 @@ function Reader({ env, kind, ctx, zoneName, onBack, onChange }: { env: Env; kind
               onChange={e => setText(e.target.value)}
               onKeyDown={e => { if (e.key === 'Enter' && text.trim()) { enqueue(text); setText(''); } }} />
             <div className="row">
-              <button className="btn secondary" onClick={() => softTrigger()}>Leer</button>
-              <button className="btn secondary" onClick={async () => { try { const r = await scanWithCamera(); if (r) enqueue(r); } catch (e: any) { setResult({ ok: false, title: e.message }); } }}>Cámara</button>
+              <button className="btn secondary" onClick={() => softTrigger()}><Radio size={18} /> Leer</button>
+              <button className="btn secondary" onClick={async () => { try { const r = await scanWithCamera(); if (r) enqueue(r); } catch (e: any) { setResult({ ok: false, title: e.message }); cam.refresh(); } }}><CameraIcon size={18} /> Cámara</button>
             </div>
           </>
         )}

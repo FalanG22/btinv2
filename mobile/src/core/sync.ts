@@ -6,6 +6,8 @@ const META_DELETED = 'master.deletedSeq';
 const META_GEN = 'master.generation';
 const META_AT = 'master.syncedAt';
 
+export type MasterProgress = { added: number; total: number | null; pct: number | null };
+
 export type MasterSyncResult = { added: number; deleted: number; pages: number; reset: boolean };
 
 /**
@@ -13,21 +15,24 @@ export type MasterSyncResult = { added: number; deleted: number; pages: number; 
  * Guarda el cursor después de cada página: si se corta la red, la próxima vez sigue donde quedó.
  * Si el servidor cambió de "generación" (por ejemplo, borró todo un tipo), baja el maestro completo de nuevo.
  */
-export async function syncMaster(api: Api, store: Store, opts: { pageSize?: number; onProgress?: (n: number) => void } = {}): Promise<MasterSyncResult> {
+export async function syncMaster(api: Api, store: Store, opts: { pageSize?: number; onProgress?: (p: MasterProgress) => void } = {}): Promise<MasterSyncResult> {
   let cursor = await store.getMeta(META_CURSOR);
   let deletedSeq = Number((await store.getMeta(META_DELETED)) ?? 0);
   const knownGen = await store.getMeta(META_GEN);
   const res: MasterSyncResult = { added: 0, deleted: 0, pages: 0, reset: false };
+  let total: number | null = null; // filas a bajar (si el servidor lo informa)
 
   for (;;) {
-    const page = await api.changes({ cursor, deletedSince: deletedSeq, limit: opts.pageSize });
+    const first = res.pages === 0;
+    const page = await api.changes({ cursor, deletedSince: deletedSeq, limit: opts.pageSize, withRemaining: first });
+    if (first && typeof page.remaining === 'number') total = page.remaining;
     if (knownGen !== null && String(page.generation) !== knownGen && !res.reset) {
       // Otra generación: se descarta lo local y se vuelve a empezar desde cero.
       await store.clearProducts();
       await store.setMeta(META_CURSOR, '');
       await store.setMeta(META_DELETED, '0');
       await store.setMeta(META_GEN, String(page.generation));
-      cursor = null; deletedSeq = 0; res.reset = true;
+      cursor = null; deletedSeq = 0; res.reset = true; total = null;
       continue;
     }
     if (page.items.length) await store.upsertProducts(page.items);
@@ -37,7 +42,7 @@ export async function syncMaster(api: Api, store: Store, opts: { pageSize?: numb
     await store.setMeta(META_CURSOR, cursor ?? '');
     await store.setMeta(META_DELETED, String(deletedSeq));
     await store.setMeta(META_GEN, String(page.generation));
-    opts.onProgress?.(res.added);
+    opts.onProgress?.({ added: res.added, total, pct: total && total > 0 ? Math.min(100, Math.floor((res.added / total) * 100)) : null });
     if (!page.more) break;
   }
   await store.setMeta(META_AT, new Date().toISOString());

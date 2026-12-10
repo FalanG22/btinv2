@@ -8,7 +8,8 @@ const config: CapacitorConfig = {
     // Las llamadas salen por el lado nativo: sin CORS ni bloqueo de contenido mixto (https://localhost -> http://servidor).
     CapacitorHttp: { enabled: true },
   },
-  android: { allowMixedContent: false },
+  // Android 15 dibuja la app debajo de la barra de estado: 'force' la acomoda para que no tape el encabezado.
+  android: { allowMixedContent: false, adjustMarginsForEdgeToEdge: 'force' },
 };
 
 export default config;

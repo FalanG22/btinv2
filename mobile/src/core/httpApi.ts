@@ -21,11 +21,12 @@ export function makeApi(baseUrl: string, getToken: () => string | null, onUnauth
   const post = (path: string, body: unknown) => call<{ results: { clientId: string; status: ItemStatus }[] }>(path, { method: 'POST', body: JSON.stringify(body) });
 
   return {
-    changes: ({ cursor, deletedSince, limit }) => {
+    changes: ({ cursor, deletedSince, limit, withRemaining }) => {
       const q = new URLSearchParams();
       if (cursor) q.set('cursor', cursor);
       if (deletedSince) q.set('deletedSince', String(deletedSince));
       if (limit) q.set('limit', String(limit));
+      if (withRemaining) q.set('withRemaining', '1');
       return call<ChangesResponse>(`/api/m/master/changes?${q}`);
     },
     lookup: async code => (await call<{ product: Product | null }>(`/api/m/master/lookup?code=${encodeURIComponent(code)}`)).product,

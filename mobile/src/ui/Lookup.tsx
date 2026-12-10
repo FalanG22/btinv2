@@ -3,11 +3,14 @@ import type { Env } from './App';
 import { parseLabel, eanFromLabel, serialFromLabel } from '../../../src/lib/label';
 import { startHardwareScanner, scanWithCamera, feedback } from '../scanner';
 import type { Product } from '../core/types';
+import { Header } from './Header';
+import { CameraBanner, useCameraPermission } from './CameraGate';
 
 /** Escanear y ver SKU, descripción y lote de un código (con o sin red). */
 export function Lookup({ env, onBack }: { env: Env; onBack: () => void }) {
   const [out, setOut] = useState<{ product: Product | null; code: string; lote: string | null } | null>(null);
   const [text, setText] = useState('');
+  const cam = useCameraPermission();
   const input = useRef<HTMLInputElement>(null);
 
   const read = async (raw: string) => {
@@ -27,8 +30,9 @@ export function Lookup({ env, onBack }: { env: Env; onBack: () => void }) {
 
   return (
     <>
-      <header><button onClick={onBack}>←</button><h1>Consultar código</h1></header>
+      <Header title="Consultar código" subtitle="SKU, descripción y lote" onBack={onBack} />
       <main>
+        <CameraBanner state={cam.state} onAsk={cam.ask} />
         <input ref={input} autoFocus placeholder="Escaneá o escribí un código" value={text} onChange={e => setText(e.target.value)}
           onKeyDown={e => { if (e.key === 'Enter') { read(text); setText(''); } }} />
         <button className="btn secondary" onClick={async () => { try { const r = await scanWithCamera(); if (r) read(r); } catch (e: any) { alert(e.message); } }}>Cámara</button>

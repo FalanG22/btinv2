@@ -18,12 +18,49 @@ export async function startHardwareScanner(onScan: (raw: string) => void): Promi
 
 export const softTrigger = () => DataWedge.softTrigger().catch(() => {});
 
-/** Cámara (ML Kit, sin internet). Devuelve el texto leído o null si se canceló. Puede no estar en equipos sin Google Play Services. */
+export type CameraState = 'granted' | 'prompt' | 'denied' | 'unavailable';
+
+const mlkit = () => import('@capacitor-mlkit/barcode-scanning').then(m => m.BarcodeScanner);
+
+/** Estado actual del permiso de cámara, sin mostrar ningún diálogo. */
+export async function cameraState(): Promise<CameraState> {
+  if (Capacitor.getPlatform() !== 'android') return 'unavailable';
+  try {
+    const r = (await (await mlkit()).checkPermissions()).camera;
+    return r === 'granted' || r === 'limited' ? 'granted' : r === 'denied' ? 'denied' : 'prompt';
+  } catch { return 'unavailable'; }
+}
+
+/** Muestra el diálogo del sistema (solo si Android todavía lo permite) y devuelve el estado resultante. */
+export async function askCameraPermission(): Promise<CameraState> {
+  try {
+    const r = (await (await mlkit()).requestPermissions()).camera;
+    return r === 'granted' || r === 'limited' ? 'granted' : r === 'denied' ? 'denied' : 'prompt';
+  } catch { return 'unavailable'; }
+}
+
+/** Abre los ajustes de la app (cuando Android ya no vuelve a mostrar el diálogo). */
+export async function openAppSettings() { try { await (await mlkit()).openSettings(); } catch { /* sin ajustes */ } }
+
+/**
+ * Cámara (ML Kit, sin internet). Devuelve el texto leído o null si se canceló.
+ * Usa el lector de Google (Play Services): si el módulo falta, lo instala una vez.
+ */
 export async function scanWithCamera(): Promise<string | null> {
-  const { BarcodeScanner } = await import('@capacitor-mlkit/barcode-scanning');
-  const perm = await BarcodeScanner.requestPermissions();
-  if (perm.camera !== 'granted' && perm.camera !== 'limited') throw new Error('Sin permiso de cámara.');
-  const { barcodes } = await BarcodeScanner.scan();
+  const scanner = await mlkit();
+  let state = await cameraState();
+  if (state === 'prompt') state = await askCameraPermission();
+  if (state === 'denied') throw new Error('La cámara no tiene permiso. Habilitalo en Ajustes de la app.');
+  try {
+    if (!(await scanner.isGoogleBarcodeScannerModuleAvailable()).available) {
+      await scanner.installGoogleBarcodeScannerModule();
+      throw new Error('Se está instalando el lector de la cámara. Esperá unos segundos y probá de nuevo.');
+    }
+  } catch (e: any) {
+    if (String(e?.message).includes('instalando')) throw e;
+    throw new Error('Este equipo no tiene el lector de cámara (requiere Google Play Services).');
+  }
+  const { barcodes } = await scanner.scan();
   return barcodes[0]?.rawValue ?? null;
 }
 

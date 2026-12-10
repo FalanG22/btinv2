@@ -49,7 +49,18 @@ export function registerMobileRoutes(app: express.Express) {
 
             const [deleted]: any = await pool.query(
                 'SELECT seq, code FROM products_deleted WHERE seq > ? ORDER BY seq LIMIT ?', [delSince, MAX_CHANGES]);
+
+            // Cuántas filas faltan bajar desde el cursor pedido (para el porcentaje de la app). Solo si se pide.
+            let remaining: number | undefined;
+            if (req.query.withRemaining === '1') {
+                const [[c]]: any = cursor
+                    ? await pool.query('SELECT COUNT(*) AS n FROM products WHERE updated_at > ? OR (updated_at = ? AND code > ?)',
+                        [cursor.slice(0, cursor.indexOf('|')), cursor.slice(0, cursor.indexOf('|')), cursor.slice(cursor.indexOf('|') + 1)])
+                    : await pool.query('SELECT COUNT(*) AS n FROM products');
+                remaining = Number(c.n);
+            }
             res.json({
+                remaining,
                 generation: Number(meta?.generation ?? 1),
                 items: rows.map(r => ({ code: r.code, sku: r.sku, description: r.description, type: r.type })),
                 cursor: nextCursor,

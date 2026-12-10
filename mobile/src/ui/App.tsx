@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { SqliteStore } from '../core/sqliteStore';
 import { makeApi, login, fetchZones, sendHeartbeat, AuthError, type Session } from '../core/httpApi';
-import { checkInventory, flushQueue, syncMaster } from '../core/sync';
+import { checkInventory, flushQueue, syncMaster, type MasterProgress } from '../core/sync';
+import { Barcode, Boxes, CloudUpload, Database, LogOut, PackageSearch, RefreshCw, ScanBarcode, Search, Settings as SettingsIcon, Wifi, WifiOff } from 'lucide-react';
+import { Header } from './Header';
 import type { Api, Store } from '../core/types';
 import * as S from '../settings';
 import { Scan } from './Scan';
@@ -9,14 +11,14 @@ import { Lookup } from './Lookup';
 
 export type Env = { store: Store; api: Api; server: string; session: Session };
 type Screen = 'home' | 'series' | 'ean' | 'mp' | 'lookup' | 'pending' | 'master' | 'settings';
-type Status = { pending: number; rejected: number; products: number; syncedAt: string | null; msg: string | null; busy: boolean };
+type Status = { pending: number; rejected: number; products: number; syncedAt: string | null; msg: string | null; busy: boolean; progress: MasterProgress | null; phase: string | null };
 
 export function App() {
   const [store, setStore] = useState<Store | null>(null);
   const [server, setServer] = useState(S.DEFAULT_SERVER);
   const [session, setSession] = useState<Session | null | undefined>(undefined);
   const [screen, setScreen] = useState<Screen>('home');
-  const [status, setStatus] = useState<Status>({ pending: 0, rejected: 0, products: 0, syncedAt: null, msg: null, busy: false });
+  const [status, setStatus] = useState<Status>({ pending: 0, rejected: 0, products: 0, syncedAt: null, msg: null, busy: false, progress: null, phase: null });
   const sessionRef = useRef<Session | null>(null);
   sessionRef.current = session ?? null;
 
@@ -45,20 +47,27 @@ export function App() {
     if (!store || !sessionRef.current || busy.current) return;
     busy.current = true;
     try {
-      setStatus(s => ({ ...s, busy: true }));
+      setStatus(s => ({ ...s, busy: true, phase: 'Conectando…', progress: null }));
       const a = api();
       let msg: string | null = null;
       // Antes de enviar: si en la web se cerró el inventario, se limpian las lecturas viejas.
       try {
+        setStatus(s => ({ ...s, phase: 'Revisando inventario…' }));
         const inv = await checkInventory(a, store);
         if (inv.changed) msg = `Empezó un inventario nuevo: se limpiaron las lecturas anteriores${inv.discarded ? ` y ${inv.discarded} pendientes leídas antes del cierre quedaron rechazadas` : ''}.`;
       } catch (e) { if (e instanceof AuthError) throw e; /* servidor viejo o sin red: se sigue */ }
       if ((await store.countScans('pending')) > 0) {
+        setStatus(s => ({ ...s, phase: 'Enviando lecturas…' }));
         const r = await flushQueue(a, store);
         if (r.failed) msg = 'Sin conexión: las lecturas quedan guardadas en el equipo.';
       }
       if (!(msg ?? '').startsWith('Sin conexión') && (forceMaster || Date.now() - lastMaster.current > 3 * 60_000)) {
-        await syncMaster(a, store);
+        setStatus(s => ({ ...s, phase: 'Actualizando maestro…' }));
+        let lastUi = 0;
+        await syncMaster(a, store, {
+          // La pantalla se refresca como mucho 4 veces por segundo.
+          onProgress: p => { if (Date.now() - lastUi < 250) return; lastUi = Date.now(); setStatus(s => ({ ...s, progress: p })); },
+        });
         lastMaster.current = Date.now();
         await sendHeartbeat(server, sessionRef.current.token, {
           appVersion: S.APP_VERSION,
@@ -67,10 +76,10 @@ export function App() {
           pendingScans: await store.countScans('pending'),
         });
       }
-      await refreshStatus({ msg, busy: false });
+      await refreshStatus({ msg, busy: false, progress: null, phase: null });
     } catch (e: any) {
-      if (!(e instanceof AuthError)) await refreshStatus({ msg: 'Sin conexión con el servidor.', busy: false });
-      else setStatus(s => ({ ...s, busy: false }));
+      if (!(e instanceof AuthError)) await refreshStatus({ msg: 'Sin conexión con el servidor.', busy: false, progress: null, phase: null });
+      else setStatus(s => ({ ...s, busy: false, progress: null, phase: null }));
     } finally { busy.current = false; }
   }, [store, api, refreshStatus, server]);
 
@@ -107,7 +116,7 @@ function Login({ server, onServer, onDone }: { server: string; onServer: (s: str
   const [err, setErr] = useState<string | null>(null), [busy, setBusy] = useState(false);
   return (
     <div className="app">
-      <header><h1>BT Inventario</h1></header>
+      <Header title="BT Inventario" subtitle="Ingresá con tu usuario" />
       <main>
         <input placeholder="Email" inputMode="email" autoCapitalize="none" value={email} onChange={e => setEmail(e.target.value)} />
         <input placeholder="Contraseña" type="password" value={password} onChange={e => setPassword(e.target.value)} />
@@ -131,27 +140,58 @@ function Login({ server, onServer, onDone }: { server: string; onServer: (s: str
   );
 }
 
+function SyncProgress({ status }: { status: Status }) {
+  if (!status.busy) return null;
+  const p = status.progress;
+  return (
+    <div>
+      <div className={`progress ${p?.pct == null ? 'indet' : ''}`}><div style={p?.pct != null ? { width: `${p.pct}%` } : undefined} /></div>
+      <div className="row" style={{ marginTop: 6 }}>
+        <span className="muted">{status.phase ?? 'Sincronizando…'}</span>
+        {p && <b>{p.pct != null ? `${p.pct}%` : ''}{p.total != null ? ` · ${p.added.toLocaleString('es-AR')} de ${p.total.toLocaleString('es-AR')}` : p.added > 0 ? `${p.added.toLocaleString('es-AR')} códigos` : ''}</b>}
+      </div>
+    </div>
+  );
+}
+
 function Home({ env, status, go, onSync, onLogout }: { env: Env; status: Status; go: (s: Screen) => void; onSync: () => void; onLogout: () => void }) {
   const offline = !!status.msg?.startsWith('Sin conexión');
   return (
     <>
-      <header><h1>Inicio</h1><button onClick={onLogout}>Salir</button></header>
+      <Header title="BT Inventario" subtitle={env.session.user.name}
+        right={<button className="icon-btn" onClick={onLogout} aria-label="Salir"><LogOut size={20} /></button>} />
       <main>
-        <div className="card">
-          <div className="row"><b>{env.session.user.name}</b>
-            <span className={`badge ${offline ? 'warn' : 'good'}`}>{status.busy ? 'Sincronizando…' : offline ? 'Sin conexión' : 'En línea'}</span></div>
-          <div className="muted">Maestro: {status.products.toLocaleString('es-AR')} códigos · {status.syncedAt ? new Date(status.syncedAt).toLocaleString('es-AR') : 'sin sincronizar'}</div>
-          <div className="muted">Pendientes de envío: <b>{status.pending}</b>{status.rejected > 0 && <> · rechazadas: <b className="err-text">{status.rejected}</b></>}</div>
-          {status.msg && !offline && <div className="muted">{status.msg}</div>}
+        <div className="card status-card">
+          <div className="row">
+            <span className={`pill ${status.busy ? 'busy' : offline ? 'warn' : 'good'}`}>
+              {offline ? <WifiOff size={14} /> : <Wifi size={14} />}{status.busy ? 'Sincronizando' : offline ? 'Sin conexión' : 'En línea'}
+            </span>
+            <button className="btn small secondary" disabled={status.busy} onClick={onSync}><RefreshCw size={16} /> Sincronizar</button>
+          </div>
+          <SyncProgress status={status} />
+          <div className="stats">
+            <div className="stat"><b>{status.products.toLocaleString('es-AR')}</b><span>códigos en el equipo</span></div>
+            <div className="stat"><b>{status.pending}</b><span>por enviar</span></div>
+          </div>
+          <span className="muted">{status.syncedAt ? `Última actualización: ${new Date(status.syncedAt).toLocaleString('es-AR')}` : 'El maestro todavía no terminó de actualizarse'}</span>
+          {status.msg && <span className={offline ? 'err-text' : 'muted'}>{status.msg}</span>}
         </div>
-        <button className="btn" onClick={() => go('series')}>Escanear series</button>
-        <button className="btn" onClick={() => go('ean')}>Escanear EAN</button>
-        <button className="btn" onClick={() => go('mp')}>Escanear MP</button>
-        <button className="btn secondary" onClick={() => go('lookup')}>Consultar código</button>
-        <button className="btn secondary" onClick={() => go('pending')}>Pendientes de envío</button>
-        <button className="btn secondary" onClick={() => go('master')}>Maestro</button>
-        <button className="btn secondary" onClick={() => go('settings')}>Ajustes</button>
-        <button className="btn secondary" onClick={onSync}>Sincronizar ahora</button>
+
+        <div className="tiles">
+          <button className="tile t-series" onClick={() => go('series')}><span className="ico"><ScanBarcode size={26} /></span><span>Escanear series<br /><small>Zona y conteo</small></span></button>
+          <button className="tile t-ean" onClick={() => go('ean')}><span className="ico"><Barcode size={26} /></span><span>Escanear EAN<br /><small>Con cantidad</small></span></button>
+          <button className="tile t-mp" onClick={() => go('mp')}><span className="ico"><Boxes size={26} /></span><span>Escanear MP<br /><small>Materia prima</small></span></button>
+          <button className="tile t-look" onClick={() => go('lookup')}><span className="ico"><Search size={26} /></span><span>Consultar código<br /><small>SKU y lote</small></span></button>
+        </div>
+
+        <div className="menu">
+          <button onClick={() => go('pending')}><span className="mi"><CloudUpload size={20} /></span><span className="grow">Pendientes de envío</span>
+            {status.rejected > 0 && <span className="badge bad">{status.rejected} rechazadas</span>}
+            <span className={`badge ${status.pending ? 'warn' : 'good'}`}>{status.pending}</span></button>
+          <button onClick={() => go('master')}><span className="mi"><Database size={20} /></span><span className="grow">Maestro</span></button>
+          <button onClick={() => go('settings')}><span className="mi"><SettingsIcon size={20} /></span><span className="grow">Ajustes</span></button>
+        </div>
+        <div className="muted" style={{ textAlign: 'center' }}>Versión {S.APP_VERSION}</div>
       </main>
     </>
   );
@@ -167,10 +207,10 @@ function Pending({ store, onBack }: { store: Store; onBack: () => void }) {
   }, [store]);
   return (
     <>
-      <header><button onClick={onBack}>←</button><h1>Pendientes de envío</h1></header>
+      <Header title="Pendientes de envío" onBack={onBack} />
       <main>
-        {rows.length === 0 ? <div className="card">No hay lecturas pendientes.</div> :
-          <ul className="list">{rows.map(r => <li key={r.id}><span>{r.code}</span><span className="muted">{r.kind}</span></li>)}</ul>}
+        {rows.length === 0 ? <div className="card">No hay lecturas pendientes. Todo está enviado.</div> :
+          <ul className="list">{rows.map(r => <li key={r.id}><span>{r.code}</span><span className="badge">{r.kind}</span></li>)}</ul>}
         <div className="muted">Se envían solas cuando hay conexión.</div>
       </main>
     </>
@@ -182,14 +222,17 @@ function Master({ env, status, onBack, onSync }: { env: Env; status: Status; onB
   useEffect(() => { env.store.getMeta('master.generation').then(setGen); }, [env.store, status.syncedAt]);
   return (
     <>
-      <header><button onClick={onBack}>←</button><h1>Maestro</h1></header>
+      <Header title="Maestro" onBack={onBack} />
       <main>
-        <div className="card">
-          <div>Códigos: <b>{status.products.toLocaleString('es-AR')}</b></div>
-          <div>Generación: <b>{gen ?? '-'}</b></div>
-          <div>Última sincronización: <b>{status.syncedAt ? new Date(status.syncedAt).toLocaleString('es-AR') : 'nunca'}</b></div>
+        <div className="card status-card">
+          <div className="stats">
+            <div className="stat"><b>{status.products.toLocaleString('es-AR')}</b><span>códigos</span></div>
+            <div className="stat"><b>{gen ?? '-'}</b><span>generación</span></div>
+          </div>
+          <span className="muted">Última sincronización: {status.syncedAt ? new Date(status.syncedAt).toLocaleString('es-AR') : 'nunca'}</span>
+          <SyncProgress status={status} />
         </div>
-        <button className="btn" disabled={status.busy} onClick={onSync}>{status.busy ? 'Sincronizando…' : 'Actualizar ahora'}</button>
+        <button className="btn" disabled={status.busy} onClick={onSync}><PackageSearch size={20} /> {status.busy ? 'Sincronizando…' : 'Actualizar ahora'}</button>
         {status.msg && <div className="err-text">{status.msg}</div>}
       </main>
     </>
@@ -200,12 +243,12 @@ function Settings({ server, onSaved, onBack }: { server: string; onSaved: (s: st
   const [v, setV] = useState(server);
   return (
     <>
-      <header><button onClick={onBack}>←</button><h1>Ajustes</h1></header>
+      <Header title="Ajustes" onBack={onBack} />
       <main>
         <label className="muted">Servidor</label>
         <input value={v} onChange={e => setV(e.target.value)} />
         <button className="btn" onClick={async () => { await S.setServer(v); onSaved(v.trim()); onBack(); }}>Guardar</button>
-        <div className="muted">Versión {S.APP_VERSION}. Importante: la app solo puede usar HTTP hacia 192.168.171.185 (ver network_security_config.xml).</div>
+        <div className="muted">Versión {S.APP_VERSION}. La app solo puede usar HTTP hacia 192.168.171.185 (ver network_security_config.xml).</div>
       </main>
     </>
   );

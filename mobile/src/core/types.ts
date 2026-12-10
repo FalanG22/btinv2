@@ -28,11 +28,13 @@ export type ChangesResponse = {
   more: boolean;
   deleted: string[];
   deletedSeq: number;
+  /** Filas que faltan bajar desde el cursor pedido (solo si se pidió withRemaining). Sirve para el porcentaje. */
+  remaining?: number;
 };
 
 /** Lo que la app necesita del servidor (se reemplaza por uno falso en las pruebas). */
 export interface Api {
-  changes(p: { cursor?: string | null; deletedSince?: number; limit?: number }): Promise<ChangesResponse>;
+  changes(p: { cursor?: string | null; deletedSince?: number; limit?: number; withRemaining?: boolean }): Promise<ChangesResponse>;
   lookup(code: string): Promise<Product | null>;
   /** Series leídas por cualquier equipo en esa zona y conteo, desde un id (para detectar duplicados entre colectoras). */
   sessionReads(p: { zoneId: string; count: number; since: number }): Promise<{ items: { id: number; serial: string }[]; last: number; more: boolean }>;

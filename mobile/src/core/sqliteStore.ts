@@ -46,15 +46,18 @@ export class SqliteStore implements Store {
   }
   async upsertProducts(items: Product[]) {
     if (!items.length) return;
-    // Un solo viaje al plugin por tanda, dentro de una transacción.
-    const CHUNK = 2000;
-    for (let i = 0; i < items.length; i += CHUNK) {
-      const set = items.slice(i, i + CHUNK).map(p => ({
-        statement: 'INSERT OR REPLACE INTO products (code, sku, description, type) VALUES (?, ?, ?, ?)',
-        values: [p.code, p.sku, p.description ?? '', p.type],
-      }));
-      await this.db.executeSet(set, true);
+    // INSERT de varias filas por sentencia (SQLite admite hasta 999 variables: 4 por fila -> 200 filas).
+    // Mucho más rápido que una sentencia por producto: el plugin cruza el puente nativo una vez por sentencia.
+    const ROWS = 200;
+    const set: { statement: string; values: any[] }[] = [];
+    for (let i = 0; i < items.length; i += ROWS) {
+      const part = items.slice(i, i + ROWS);
+      set.push({
+        statement: 'INSERT OR REPLACE INTO products (code, sku, description, type) VALUES ' + part.map(() => '(?, ?, ?, ?)').join(', '),
+        values: part.flatMap(p => [p.code, p.sku, p.description ?? '', p.type]),
+      });
     }
+    await this.db.executeSet(set, true); // una transacción por página
   }
   async deleteProducts(codes: string[]) {
     if (!codes.length) return;

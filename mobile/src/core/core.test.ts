@@ -286,3 +286,28 @@ describe('checkInventory', () => {
     expect(await store.getMeta('inventory.seq')).toBe('2');
   });
 });
+
+describe('progreso del maestro', () => {
+  it('informa porcentaje cuando el servidor da el total y pide el total solo en la primera página', async () => {
+    const store = new MemoryStore();
+    const asked: (boolean | undefined)[] = [];
+    const pages: ChangesResponse[] = [
+      { generation: 1, items: [P('1', 'A'), P('2', 'A')], cursor: 'c1', more: true, deleted: [], deletedSeq: 0, remaining: 4 },
+      { generation: 1, items: [P('3', 'A'), P('4', 'A')], cursor: 'c2', more: false, deleted: [], deletedSeq: 0 },
+    ];
+    let i = 0;
+    const api = fakeApi({ changes: async p => { asked.push(p.withRemaining); return pages[i++]; } });
+    const seen: { pct: number | null; total: number | null }[] = [];
+    await syncMaster(api, store, { onProgress: p => seen.push({ pct: p.pct, total: p.total }) });
+    expect(asked).toEqual([true, false]);
+    expect(seen).toEqual([{ pct: 50, total: 4 }, { pct: 100, total: 4 }]);
+  });
+
+  it('con un servidor viejo (sin total) no inventa porcentaje', async () => {
+    const store = new MemoryStore();
+    const api = fakeApi({ changes: async () => ({ generation: 1, items: [P('1', 'A')], cursor: 'c', more: false, deleted: [], deletedSeq: 0 }) });
+    const seen: any[] = [];
+    await syncMaster(api, store, { onProgress: p => seen.push(p) });
+    expect(seen).toEqual([{ added: 1, total: null, pct: null }]);
+  });
+});
