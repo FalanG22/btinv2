@@ -39,6 +39,7 @@ export class SqliteStore implements Store {
     // "Queries can be performed using SQLiteDatabase query or rawQuery methods only". Va por query()
     // y, si igual falla, se sigue sin WAL (es solo rendimiento).
     try { await db.query('PRAGMA journal_mode=WAL;'); } catch { /* sin WAL */ }
+    try { await db.query('PRAGMA synchronous=NORMAL;'); } catch { /* por defecto */ }
     await db.execute(SCHEMA);
     return new SqliteStore(db);
   }

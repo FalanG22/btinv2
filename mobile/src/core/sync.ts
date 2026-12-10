@@ -22,9 +22,13 @@ export async function syncMaster(api: Api, store: Store, opts: { pageSize?: numb
   const res: MasterSyncResult = { added: 0, deleted: 0, pages: 0, reset: false };
   let total: number | null = null; // filas a bajar (si el servidor lo informa)
 
+  // Mientras se guarda una página en SQLite ya se pide la siguiente (el cursor viene en la respuesta anterior).
+  const pageSize = opts.pageSize ?? 20000;
+  let next: Promise<Awaited<ReturnType<Api['changes']>>> | null = null;
   for (;;) {
     const first = res.pages === 0;
-    const page = await api.changes({ cursor, deletedSince: deletedSeq, limit: opts.pageSize, withRemaining: first });
+    const page = await (next ?? api.changes({ cursor, deletedSince: deletedSeq, limit: pageSize, withRemaining: first }));
+    next = null;
     if (first && typeof page.remaining === 'number') total = page.remaining;
     if (knownGen !== null && String(page.generation) !== knownGen && !res.reset) {
       // Otra generación: se descarta lo local y se vuelve a empezar desde cero.
@@ -35,10 +39,14 @@ export async function syncMaster(api: Api, store: Store, opts: { pageSize?: numb
       cursor = null; deletedSeq = 0; res.reset = true; total = null;
       continue;
     }
-    if (page.items.length) await store.upsertProducts(page.items);
-    if (page.deleted.length) await store.deleteProducts(page.deleted);
-    res.added += page.items.length; res.deleted += page.deleted.length; res.pages++;
     cursor = page.cursor; deletedSeq = page.deletedSeq;
+    if (page.more) next = api.changes({ cursor, deletedSince: deletedSeq, limit: pageSize, withRemaining: false });
+    next?.catch(() => {}); // si falla, el error se propaga cuando se espere en la próxima vuelta
+    try {
+      if (page.items.length) await store.upsertProducts(page.items);
+      if (page.deleted.length) await store.deleteProducts(page.deleted);
+    } catch (e) { next?.catch(() => {}); throw e; }
+    res.added += page.items.length; res.deleted += page.deleted.length; res.pages++;
     await store.setMeta(META_CURSOR, cursor ?? '');
     await store.setMeta(META_DELETED, String(deletedSeq));
     await store.setMeta(META_GEN, String(page.generation));
