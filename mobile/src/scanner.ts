@@ -1,5 +1,5 @@
 // Entradas de lectura: lector integrado (DataWedge por intent), cámara (ML Kit) y teclado (wedge, desde la pantalla).
-import { LensFacing } from '@capacitor-mlkit/barcode-scanning';
+import { BarcodeScanner, LensFacing } from '@capacitor-mlkit/barcode-scanning';
 import { registerPlugin, Capacitor, type PluginListenerHandle } from '@capacitor/core';
 
 type DataWedgePlugin = {
@@ -21,13 +21,14 @@ export const softTrigger = () => DataWedge.softTrigger().catch(() => {});
 
 export type CameraState = 'granted' | 'prompt' | 'denied' | 'unavailable';
 
-const mlkit = () => import('@capacitor-mlkit/barcode-scanning').then(m => m.BarcodeScanner);
+// Import estático y uso directo: devolver el plugin desde una promesa lo trata como 'thenable' y se cuelga.
+const mlkit = () => BarcodeScanner;
 
 /** Estado actual del permiso de cámara, sin mostrar ningún diálogo. */
 export async function cameraState(): Promise<CameraState> {
   if (Capacitor.getPlatform() !== 'android') return 'unavailable';
   try {
-    const r = (await (await mlkit()).checkPermissions()).camera;
+    const r = (await mlkit().checkPermissions()).camera;
     return r === 'granted' || r === 'limited' ? 'granted' : r === 'denied' ? 'denied' : 'prompt';
   } catch { return 'unavailable'; }
 }
@@ -35,13 +36,13 @@ export async function cameraState(): Promise<CameraState> {
 /** Muestra el diálogo del sistema (solo si Android todavía lo permite) y devuelve el estado resultante. */
 export async function askCameraPermission(): Promise<CameraState> {
   try {
-    const r = (await (await mlkit()).requestPermissions()).camera;
+    const r = (await mlkit().requestPermissions()).camera;
     return r === 'granted' || r === 'limited' ? 'granted' : r === 'denied' ? 'denied' : 'prompt';
   } catch { return 'unavailable'; }
 }
 
 /** Abre los ajustes de la app (cuando Android ya no vuelve a mostrar el diálogo). */
-export async function openAppSettings() { try { await (await mlkit()).openSettings(); } catch { /* sin ajustes */ } }
+export async function openAppSettings() { try { await mlkit().openSettings(); } catch { /* sin ajustes */ } }
 
 /**
  * Cámara (ML Kit, sin internet). Devuelve el texto leído o null si se canceló.
@@ -78,7 +79,7 @@ export async function scanWithCamera(): Promise<string | null> {
     camListener?.(true, () => close(null), 'Abriendo cámara…');
     try {
       if (!Capacitor.isNativePlatform()) throw new Error('Solo disponible en la app instalada');
-      scanner = await withTimeout(mlkit(), 5000, 'Cargar lector');
+      scanner = mlkit();
       let state = await withTimeout(cameraState(), 5000, 'Consultar permiso');
       if (state === 'prompt') state = await withTimeout(askCameraPermission(), 60000, 'Pedir permiso');
       if (state === 'denied') throw new Error('La cámara no tiene permiso. Habilitalo en Ajustes de la app.');
