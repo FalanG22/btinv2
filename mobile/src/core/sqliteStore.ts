@@ -35,7 +35,10 @@ export class SqliteStore implements Store {
       ? await sqlite.retrieveConnection(DB_NAME, false)
       : await sqlite.createConnection(DB_NAME, false, 'no-encryption', 1, false);
     await db.open();
-    await db.execute('PRAGMA journal_mode=WAL;', false);
+    // PRAGMA journal_mode devuelve una fila: en Android nuevos execute() (execSQL) lo rechaza con
+    // "Queries can be performed using SQLiteDatabase query or rawQuery methods only". Va por query()
+    // y, si igual falla, se sigue sin WAL (es solo rendimiento).
+    try { await db.query('PRAGMA journal_mode=WAL;'); } catch { /* sin WAL */ }
     await db.execute(SCHEMA);
     return new SqliteStore(db);
   }
